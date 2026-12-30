@@ -1,0 +1,15 @@
+namespace tnl.log
+
+// cache/azimute.log: starts, normal ends, raids, and the text of a crash. A start with no end after it is a crash.
+
+shareable extern service Native {
+    fn open_log() -> i32 = "azimute_open_log"
+    fn write(text: [u8]) = "azimute_log"
+}
+
+pub fn open() needs { Native } {
+    let _ = Native.open_log()
+    line("start")
+}
+
+pub fn line(text: str) needs { Native } { Native.write(std.bytes.of_str(text).view_of()) }

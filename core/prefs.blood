@@ -19,6 +19,7 @@ pub struct Prefs {
     sounds: bool = false
     loose_min: u64 = 0
     loose_item: str = ""
+    icon_size: u64 = 100 // percent
 }
 
 pub fn load() -> Prefs needs { std.sys.Fs } {

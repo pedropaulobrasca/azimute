@@ -83,6 +83,20 @@ pub fn badge_svg(kind: str, color: str) -> str {
     "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 ${b.full} ${b.full}\">$shadow$ring$body${glyph_at(g, b.ink, o + b.border + b.pad, o + b.border + b.pad, gs)}</svg>"
 }
 
+// A number on a light pill, for pictures without a text engine. The pill is in the middle of a 24 x 24 box.
+pub fn number_svg(n: u64) -> str {
+    let digits = ["M0 0h4v6h-4z", "M1 1l1.5-1v6", "M0 0h4v3h-4v3h4", "M0 0h4v6h-4M1 3h3", "M0 0v3h4M4 0v6", "M4 0h-4v3h4v3h-4", "M4 0h-4v6h4v-3h-4", "M0 0h4l-2 6", "M0 0h4v6h-4zM0 3h4", "M4 3h-4v-3h4v6h-4"]
+    let text = "${std.num.min(n, 999)}"
+    let w = text.len() * 6 + 5
+    let x0 = (24.0 - w.to_f64()) / 2.0
+    let s = "<rect x=\"$x0\" y=\"6\" width=\"$w\" height=\"12\" rx=\"6\" fill=\"#f1ecd0\" stroke=\"#0d0f0c\"/>"
+    for i in 0..text.len() {
+        let x = x0 + 3.5 + i.to_f64() * 6.0
+        s = "$s<path transform=\"translate($x 9)\" d=\"${digits[(text.byte(i) - '0').to_u64()]}\" fill=\"none\" stroke=\"#0d0f0c\" stroke-width=\"1.3\"/>"
+    }
+    "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\">$s</svg>"
+}
+
 pub const ME: str = "#ffe83d" // the player's own color: nothing else on the map has it
 
 // The player / squad arrow (points up at 0 deg), 32x32.

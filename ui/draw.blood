@@ -333,6 +333,20 @@ priv fn free_spot(kept: Vec<Kept>, name: str, px: f64, py: f64, x: f64, y: f64, 
     .None
 }
 
+// The number on an icon that stands for several.
+priv fn how_many(mut v: ui.View<tnl.app.Msg>, a: tnl.app.App, key: str, x: f64, y: f64, n: u64, opacity: f32) {
+    let w = if n > 99 { 24.0 } else if n > 9 { 18.0 } else { 14.0 }
+    let lx = x - w / 2.0
+    let ly = y - 7.0
+    if lx < 0.0 || ly < 0.0 || lx > a.cam.vw || ly > a.cam.vh { return }
+    at(mut v, key, lx.to_f32(), ly.to_f32()) { mut v =>
+        let st = v.style(ui.Style { radius: 7.0, border_w: 1.0, border: .Some(c(BG)), bg: .Some(c(0xf1ecd0u32)), opacity, blocks_input: false })
+        v.row("c", ui.Box { w: .Fixed { pt: w.to_f32() }, h: .Fixed { pt: 14.0 }, align: .Center, justify: .Center, style: st }) { mut v =>
+            v.text("n", "$n", v.style(ui.Style { color: .Some(c(BG)), font: font(10.0, ui.FACE_BOLD), blocks_input: false }))
+        }
+    }
+}
+
 // The label of an extract, transit or BTR stop: a dark box with the colored tag and the name.
 priv fn tag_label(mut v: ui.View<tnl.app.Msg>, a: tnl.app.App, mut kept: Vec<Kept>, key: str, x: f64, y: f64, half: f64, tag: str, name: str, color: str, opacity: f32) {
     if !on_screen(a, x, y, 300.0) { return }
@@ -398,23 +412,23 @@ priv fn stop_no(mut v: ui.View<tnl.app.Msg>, a: tnl.app.App, key: str, x: f64, y
 
 priv fn markers(mut v: ui.View<tnl.app.Msg>, a: tnl.app.App) {
     let L = a.layers
+    let k = tnl.group.icon_k(a)
     let n: u64 = 0
-    if L[tnl.app.L_BOSSES] {
-        for b in a.data.bosses { let (x, y) = tnl.app.spx(a, b.pos.x, b.pos.z); badge(mut v, a, "m$n", "boss", x, y, 26.0, if tnl.app.on_floor(a, b.pos) { 1.0 } else { 0.32 }); n += 1 }
-    }
-    if L[tnl.app.L_LOCKS] {
-        for l in a.data.locks { let (x, y) = tnl.app.spx(a, l.pos.x, l.pos.z); badge(mut v, a, "m$n", "key", x, y, 23.0, if tnl.app.on_floor(a, l.pos) { 1.0 } else { 0.32 }); n += 1 }
-    }
-    if L[tnl.app.L_WEAPONS] {
-        for w in a.data.weapons { let (x, y) = tnl.app.spx(a, w.pos.x, w.pos.z); badge(mut v, a, "m$n", "weapon", x, y, 23.0, if tnl.app.on_floor(a, w.pos) { 1.0 } else { 0.32 }); n += 1 }
-    }
-    if L[tnl.app.L_SWITCHES] {
-        for s in a.data.switches { let (x, y) = tnl.app.spx(a, s.pos.x, s.pos.z); badge(mut v, a, "m$n", "switch", x, y, 23.0, if tnl.app.on_floor(a, s.pos) { 1.0 } else { 0.32 }); n += 1 }
+    for l in [tnl.app.L_BOSSES, tnl.app.L_LOCKS, tnl.app.L_WEAPONS, tnl.app.L_SWITCHES] {
+        if !L[l] { continue }
+        for g in tnl.group.whole(a, l) {
+            let (x, y) = tnl.cam.to_screen(a.cam, g.x, g.y)
+            let op: f32 = if g.here { 1.0 } else { 0.32 }
+            let full = tnl.group.size(a, l)
+            badge(mut v, a, "m$n", tnl.app.layer_icon(l), x, y, full, op)
+            if g.all.len() > 1 { how_many(mut v, a, "mc$n", x + full * 0.42, y + full * 0.42, g.all.len(), op) }
+            n += 1
+        }
     }
     if L[tnl.app.L_BTR] {
         for b in a.data.btr {
             let (x, y) = tnl.app.spx(a, b.pos.x, b.pos.z)
-            badge(mut v, a, "m$n", "btr", x, y, 26.0, 1.0)
+            badge(mut v, a, "m$n", "btr", x, y, 26.0 * k, 1.0)
             n += 1
         }
     }
@@ -422,7 +436,7 @@ priv fn markers(mut v: ui.View<tnl.app.Msg>, a: tnl.app.App) {
         for t in a.data.transits {
             let (x, y) = tnl.app.spx(a, t.pos.x, t.pos.z)
             let op: f32 = if tnl.app.on_floor(a, t.pos) { 1.0 } else { 0.8 }
-            badge(mut v, a, "m$n", "transit", x, y, 32.0, op)
+            badge(mut v, a, "m$n", "transit", x, y, 32.0 * k, op)
             n += 1
         }
     }
@@ -431,14 +445,14 @@ priv fn markers(mut v: ui.View<tnl.app.Msg>, a: tnl.app.App) {
             if e.faction != "shared" && e.faction != a.faction { continue }
             let (x, y) = tnl.app.spx(a, e.pos.x, e.pos.z)
             let op: f32 = if tnl.app.on_floor(a, e.pos) { 1.0 } else { 0.8 }
-            badge(mut v, a, "m$n", "ex-${e.faction}", x, y, 34.0, op)
+            badge(mut v, a, "m$n", "ex-${e.faction}", x, y, 34.0 * k, op)
             n += 1
         }
     }
     if L[tnl.app.L_QUESTS] {
         for m in a.q_marks {
             let (x, y) = tnl.app.spx(a, m.p.x, m.p.z)
-            badge(mut v, a, "m$n", if m.zone < 0 { "quest-item" } else { "quest" }, x, y, 26.0, if tnl.app.on_floor(a, m.p) { 1.0 } else { 0.32 })
+            badge(mut v, a, "m$n", if m.zone < 0 { "quest-item" } else { "quest" }, x, y, 26.0 * k, if tnl.app.on_floor(a, m.p) { 1.0 } else { 0.32 })
             n += 1
         }
     }
@@ -487,6 +501,7 @@ priv fn markers(mut v: ui.View<tnl.app.Msg>, a: tnl.app.App) {
 priv fn names(mut v: ui.View<tnl.app.Msg>, a: tnl.app.App) {
     let L = a.layers
     let kept: Vec<Kept> = []
+    let k = tnl.group.icon_k(a)
     let near: i64 = if tnl.app.nearest_extract(a) is .Some((i, _)) { i.to_i64() } else { -1 }
     let named = false
     let hx = -1000000.0
@@ -501,7 +516,7 @@ priv fn names(mut v: ui.View<tnl.app.Msg>, a: tnl.app.App) {
             let under = std.f64.hypot(x - hx, y - hy) < 12.0
             if !under && i.to_i64() != near { continue }
             if under { named = true }
-            tag_label(mut v, a, mut kept, "t$n", x, y, 15.0, match e.faction { "pmc" => "PMC", "scav" => "SCAV", _ => "CO-OP" }, e.name, tnl.app.faction_color(e.faction), 1.0)
+            tag_label(mut v, a, mut kept, "t$n", x, y, 15.0 * k, match e.faction { "pmc" => "PMC", "scav" => "SCAV", _ => "CO-OP" }, e.name, tnl.app.faction_color(e.faction), 1.0)
             n += 1
         }
     }
@@ -510,61 +525,19 @@ priv fn names(mut v: ui.View<tnl.app.Msg>, a: tnl.app.App) {
             let (x, y) = tnl.app.spx(a, t.pos.x, t.pos.z)
             if std.f64.hypot(x - hx, y - hy) >= 12.0 { continue }
             named = true
-            tag_label(mut v, a, mut kept, "t$n", x, y, 14.0, "TRANSIT", t.name, "#a873ea", 1.0)
+            tag_label(mut v, a, mut kept, "t$n", x, y, 14.0 * k, "TRANSIT", t.name, "#a873ea", 1.0)
             n += 1
         }
     }
     if named { return }
     let .Some(p) = a.tip else { return }
-    let value = if p.list.len() > 0 { "${short(p.list[0].k, 30)} ${p.list[0].v}" } else if p.icon == "key" { row_of(p, "Avg 24h") } else if p.icon == "boss" { row_of(p, "Spawn chance") } else { "" }
-    tag_label(mut v, a, mut kept, "tip", hx, hy, 13.0, value, short(tnl.tx.t(a, p.title), 44), p.color, 1.0)
+    let value = if p.n > 1 { "×${p.n}" } else if p.list.len() > 0 { "${short(p.list[0].k, 30)} ${p.list[0].v}" } else if p.icon == "key" { row_of(p, "Avg 24h") } else if p.icon == "boss" { row_of(p, "Spawn chance") } else { "" }
+    tag_label(mut v, a, mut kept, "tip", hx, hy, 13.0 * k, value, short(tnl.tx.t(a, p.title), 44), p.color, 1.0)
 }
 
 priv fn row_of(p: tnl.app.Popup, key: str) -> str {
     for r in p.rows { if r.k == key { return r.v.clone() } }
     ""
-}
-
-// Markers the mouse can point at, in screen points: x, y, reach. The same order as tnl.app.pick.
-priv fn spots(a: tnl.app.App) -> Vec<(f64, f64, f64)> {
-    let L = a.layers
-    let out: Vec<(f64, f64, f64)> = []
-    let d = a.data
-    if L[tnl.app.L_EXTRACTS] { for e in d.extracts { if e.faction == "shared" || e.faction == a.faction { spot(a, mut out, e.pos, 18.0) } } }
-    if L[tnl.app.L_QUESTS] { for m in a.q_marks { spot(a, mut out, m.p, 14.0) } }
-    if L[tnl.app.L_TRANSITS] { for t in d.transits { spot(a, mut out, t.pos, 14.0) } }
-    if L[tnl.app.L_BTR] { for b in d.btr { spot(a, mut out, b.pos, 14.0) } }
-    if L[tnl.app.L_BOSSES] { for b in d.bosses { spot(a, mut out, b.pos, 14.0) } }
-    if L[tnl.app.L_LOCKS] { for l in d.locks { spot(a, mut out, l.pos, 14.0) } }
-    if L[tnl.app.L_WEAPONS] { for w in d.weapons { spot(a, mut out, w.pos, 14.0) } }
-    if L[tnl.app.L_SWITCHES] { for s in d.switches { spot(a, mut out, s.pos, 14.0) } }
-    if L[tnl.app.L_CONTAINERS] { for x in d.containers { if tnl.loot.shown(a, x.kind) { spot(a, mut out, x.pos, 14.0) } } }
-    if L[tnl.app.L_LOOSE] { for i in a.loose_on { spot(a, mut out, d.loose[i].pos, 14.0) } }
-    out
-}
-
-priv fn spot(a: tnl.app.App, mut out: Vec<(f64, f64, f64)>, p: tnl.maps.P3, reach: f64) {
-    let (x, y) = tnl.app.spx(a, p.x, p.z)
-    if on_screen(a, x, y, 20.0) { out.push((x, y, reach)) }
-}
-
-// The spot under a point, -1 for none. Extracts (the wide ones) win, then the nearest.
-pub fn spot_at(list: Vec<(f64, f64, f64)>, x: f64, y: f64) -> i64 {
-    let best: i64 = -1
-    let score = 1000000.0
-    for i in 0..list.len() {
-        let (sx, sy, reach) = list[i]
-        let d = std.f64.hypot(sx - x, sy - y)
-        if d >= reach { continue }
-        let s = if reach > 14.0 { d } else { d + 100.0 }
-        if s < score { score = s; best = i.to_i64() }
-    }
-    best
-}
-
-test "the mouse points at the nearest marker, extracts first" {
-    let list: Vec<(f64, f64, f64)> = [(0.0, 0.0, 18.0), (10.0, 0.0, 14.0), (30.0, 0.0, 14.0)]
-    assert spot_at(list, 10.0, 0.0) == 0 && spot_at(list, 26.0, 0.0) == 2 && spot_at(list, 60.0, 0.0) == -1
 }
 
 priv fn popup(mut v: ui.View<tnl.app.Msg>, a: tnl.app.App) {
@@ -844,7 +817,7 @@ priv fn map_area(mut v: ui.View<tnl.app.Msg>, a: tnl.app.App, vw: f32, vh: f32) 
         }
     }
     // the closure tells only when the mouse reaches another marker: moving it costs no frame
-    let list = if dragging { [] } else { spots(a) }
+    let list = if dragging { [] } else { tnl.group.spots(a) }
     let now_at = a.tip_ix
     v.on_input() { move e =>
         match e.kind {
@@ -852,7 +825,7 @@ priv fn map_area(mut v: ui.View<tnl.app.Msg>, a: tnl.app.App, vw: f32, vh: f32) 
             .Down { button: .Left, .. } => ui.Reply.Send(tnl.app.Msg.Down { x: e.x, y: e.y, right: false }),
             .Down { button: .Right, .. } => ui.Reply.Send(tnl.app.Msg.Down { x: e.x, y: e.y, right: true }),
             .Move => if dragging { ui.Reply.Send(tnl.app.Msg.Drag { x: e.x, y: e.y }) } else {
-                let ix = spot_at(list, e.x.to_f64(), e.y.to_f64())
+                let ix = tnl.group.spot_at(list, e.x.to_f64(), e.y.to_f64())
                 if ix == now_at { ui.Reply.Pass } else { ui.Reply.Send(tnl.app.Msg.Hover { ix, x: e.x, y: e.y }) }
             },
             .Leave => if now_at < 0 { ui.Reply.Pass } else { ui.Reply.Send(tnl.app.Msg.Hover { ix: -1, x: 0.0, y: 0.0 }) },

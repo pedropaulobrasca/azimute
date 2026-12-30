@@ -1,0 +1,156 @@
+namespace tnl.group
+
+// Icons of one kind that would cover each other become one icon with a number. Zooming in splits them.
+// Extracts, transits and BTR stops never group; quests neither, their numbers are the order of the route.
+
+pub struct Group {
+    layer: u64
+    i: u64 // the marker that is drawn (index in its list)
+    x: f64 // world pixels
+    y: f64
+    here: bool // on the shown floor
+    all: Vec<u64> = []
+    far: f64 = 0.0 // world pixels from the drawn marker to the farthest one
+}
+
+// Something the mouse can point at, in screen points.
+pub struct Spot { x: f64, y: f64, reach: f64, group: Option<Group> = .None }
+
+pub fn icon_k(a: tnl.app.App) -> f64 { a.icon_pct.to_f64() / 100.0 }
+
+// Icon size on screen of a layer that groups.
+pub fn size(a: tnl.app.App, layer: u64) -> f64 {
+    (if layer == tnl.app.L_BOSSES { 26.0 } else if layer == tnl.app.L_CONTAINERS { 20.0 } else if layer == tnl.app.L_LOOSE { 16.0 } else { 23.0 }) * icon_k(a)
+}
+
+pub fn count(a: tnl.app.App, layer: u64) -> u64 {
+    if layer == tnl.app.L_BOSSES { a.data.bosses.len() } else if layer == tnl.app.L_LOCKS { a.data.locks.len() } else if layer == tnl.app.L_WEAPONS { a.data.weapons.len() } else if layer == tnl.app.L_SWITCHES { a.data.switches.len() } else { 0 }
+}
+
+pub fn pos(a: tnl.app.App, layer: u64, i: u64) -> tnl.maps.P3 {
+    if layer == tnl.app.L_BOSSES { a.data.bosses[i].pos } else if layer == tnl.app.L_LOCKS { a.data.locks[i].pos } else if layer == tnl.app.L_WEAPONS { a.data.weapons[i].pos } else if layer == tnl.app.L_SWITCHES { a.data.switches[i].pos } else if layer == tnl.app.L_CONTAINERS { a.data.containers[i].pos } else { a.data.loose[i].pos }
+}
+
+priv fn name(a: tnl.app.App, layer: u64, i: u64) -> str {
+    if layer == tnl.app.L_BOSSES { return a.data.bosses[i].name.clone() }
+    if layer == tnl.app.L_LOCKS { return if a.game.items.get_view_str(a.data.locks[i].key) is .Some(it) { it.name.clone() } else { "Unknown key" } }
+    if layer == tnl.app.L_WEAPONS { return a.data.weapons[i].name.clone() }
+    if layer == tnl.app.L_SWITCHES { return a.data.switches[i].name.clone() }
+    if layer == tnl.app.L_CONTAINERS { return a.data.containers[i].name.clone() }
+    tnl.app.layer_name(layer)
+}
+
+// Groups markers of one layer at the current zoom. The order of `ids` decides, not the view: moving the map
+// never regroups.
+pub fn make(a: tnl.app.App, layer: u64, ids: Vec<u64>) -> Vec<Group> {
+    let r = size(a, layer) * 0.6 / tnl.cam.scale(a.cam)
+    let out: Vec<Group> = []
+    for i in ids {
+        let p = pos(a, layer, i)
+        let (x, y) = tnl.app.wpx(a, p.x, p.z)
+        let here = tnl.app.on_floor(a, p)
+        let hit: i64 = -1
+        let hd = r
+        for g in 0..out.len() {
+            if out[g].here != here { continue }
+            if layer == tnl.app.L_CONTAINERS && a.data.containers[out[g].i].kind != a.data.containers[i].kind { continue }
+            let d = std.f64.hypot(out[g].x - x, out[g].y - y)
+            if d < hd { hd = d; hit = g.to_i64() }
+        }
+        if hit < 0 { out.push(Group { layer, i, x, y, here, all: [i] }); continue }
+        let at = hit.to_u64()
+        out[at].all.push(i)
+        out[at].far = std.num.max(out[at].far, hd)
+    }
+    out
+}
+
+pub fn whole(a: tnl.app.App, layer: u64) -> Vec<Group> {
+    let ids: Vec<u64> = []
+    for i in 0..count(a, layer) { ids.push(i) }
+    make(a, layer, ids)
+}
+
+// Does the closest zoom pull it apart?
+pub fn splits(a: tnl.app.App, g: Group) -> bool { a.cam.z < a.cam.max_z && g.far * std.f64.exp2(a.cam.max_z) >= size(a, g.layer) * 0.6 }
+
+// What a group holds: the names, most frequent first.
+pub fn popup(a: tnl.app.App, g: Group) -> tnl.app.Popup {
+    let names: Vec<(str, u64)> = []
+    for i in g.all {
+        let s = tnl.tx.t(a, name(a, g.layer, i))
+        let hit = false
+        for k in 0..names.len() { if names[k].0 == s { names[k].1 += 1; hit = true; break } }
+        if !hit { names.push((s, 1)) }
+    }
+    names.sort_by { x, y => y.1.cmp(x.1) }
+    let title = names[0].0.clone()
+    if names.len() > 1 { title = "$title, ${names[1].0}" }
+    if names.len() > 2 { title = "$title…" }
+    let list: Vec<tnl.app.Row> = []
+    for (s, n) in names { list.push(tnl.app.Row { k: s.clone(), v: "×$n" }) }
+    tnl.app.Popup { title, icon: tnl.app.layer_icon(g.layer), color: tnl.app.layer_color(g.layer), wx: g.x, wy: g.y, rows: [], list, n: g.all.len() }
+}
+
+// Markers the mouse can point at, the wide ones first (the same order as tnl.app.pick_in).
+pub fn spots(a: tnl.app.App) -> Vec<Spot> {
+    let L = a.layers
+    let out: Vec<Spot> = []
+    let d = a.data
+    if L[tnl.app.L_EXTRACTS] { for e in d.extracts { if e.faction == "shared" || e.faction == a.faction { put(a, mut out, e.pos, 18.0) } } }
+    if L[tnl.app.L_QUESTS] { for m in a.q_marks { put(a, mut out, m.p, 14.0) } }
+    if L[tnl.app.L_TRANSITS] { for t in d.transits { put(a, mut out, t.pos, 14.0) } }
+    if L[tnl.app.L_BTR] { for b in d.btr { put(a, mut out, b.pos, 14.0) } }
+    for l in [tnl.app.L_BOSSES, tnl.app.L_LOCKS, tnl.app.L_WEAPONS, tnl.app.L_SWITCHES] {
+        if L[l] { for g in whole(a, l) { put_group(a, mut out, g) } }
+    }
+    for g in a.loot_groups { if L[g.layer] { put_group(a, mut out, g) } }
+    out
+}
+
+priv fn inside(a: tnl.app.App, x: f64, y: f64) -> bool { x > -20.0 && y > -20.0 && x < a.cam.vw + 20.0 && y < a.cam.vh + 20.0 }
+
+priv fn put(a: tnl.app.App, mut out: Vec<Spot>, p: tnl.maps.P3, reach: f64) {
+    let (x, y) = tnl.app.spx(a, p.x, p.z)
+    if inside(a, x, y) { out.push(Spot { x, y, reach: reach * std.num.max(1.0, icon_k(a)) }) }
+}
+
+priv fn put_group(a: tnl.app.App, mut out: Vec<Spot>, g: Group) {
+    let (x, y) = tnl.cam.to_screen(a.cam, g.x, g.y)
+    if inside(a, x, y) { out.push(Spot { x, y, reach: 14.0 * std.num.max(1.0, icon_k(a)), group: .Some(g.clone()) }) }
+}
+
+// The spot under a point, -1 for none. Extracts (the wide ones) win, then the nearest.
+pub fn spot_at(list: Vec<Spot>, x: f64, y: f64) -> i64 {
+    let best: i64 = -1
+    let score = 1000000.0
+    let wide = 0.0
+    for s in list { wide = std.num.max(wide, s.reach) }
+    for i in 0..list.len() {
+        let d = std.f64.hypot(list[i].x - x, list[i].y - y)
+        if d >= list[i].reach { continue }
+        let s = if list[i].reach == wide { d } else { d + 100.0 }
+        if s < score { score = s; best = i.to_i64() }
+    }
+    best
+}
+
+test "the mouse points at the nearest marker, extracts first" {
+    let list: Vec<Spot> = [Spot { x: 0.0, y: 0.0, reach: 18.0 }, Spot { x: 10.0, y: 0.0, reach: 14.0 }, Spot { x: 30.0, y: 0.0, reach: 14.0 }]
+    assert spot_at(list, 10.0, 0.0) == 0 && spot_at(list, 26.0, 0.0) == 2 && spot_at(list, 60.0, 0.0) == -1
+}
+
+test "near icons group, zooming in splits them" {
+    let a = tnl.app.App {}
+    a.meta.t0 = 1.0
+    a.meta.t2 = 1.0
+    for x in [0.0f64, 1.0, 1.0, 50.0] { a.data.switches.push(tnl.maps.Switch { name: "S$x", kind: "", pos: tnl.maps.P3 { x } }) }
+    let far = whole(a, tnl.app.L_SWITCHES)
+    assert far.len() == 2 && far[0].all.len() == 3 && far[1].all.len() == 1
+    assert splits(a, far[0])
+    assert popup(a, far[0]).n == 3 && popup(a, far[0]).list.len() == 2
+    a.cam.z = 6.0
+    let near = whole(a, tnl.app.L_SWITCHES)
+    assert near.len() == 3 && near[1].all.len() == 2
+    assert !splits(a, near[1]) // the same place: zoom does not help, the click lists them
+}

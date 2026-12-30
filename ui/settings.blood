@@ -50,6 +50,12 @@ pub fn tab(mut v: ui.View<tnl.app.Msg>, a: tnl.app.App) {
                 }
                 small(mut v, "s", tnl.tx.t(a, "Extracts of the other side are hidden. Shared extracts count for both. The game log switches this by itself when a raid starts."))
             }
+            v.col("icons", ui.Box { gap: 5.0 }) { mut v =>
+                label(mut v, "l", tnl.tx.t(a, "Icon size on the map"))
+                v.row("seg", ui.Box { w: .Fill, gap: 4.0 }) { mut v =>
+                    for (pct, name) in [(75u64, "Small"), (100, "Normal"), (130, "Large")] { choice(mut v, "s$pct", tnl.tx.t(a, name), a.icon_pct == pct, tnl.app.Msg.IconSize { pct }) }
+                }
+            }
             check(mut v, a, "sync", tnl.tx.t(a, "Auto-sync quests from game"), a.auto_sync, tnl.app.Msg.AutoSync)
             check(mut v, a, "snd", tnl.tx.t(a, "Sounds: raid starting, 5 min left, flea sale"), a.sounds, tnl.app.Msg.Sounds)
         }

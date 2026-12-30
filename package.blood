@@ -10,8 +10,8 @@ Package {
         Dep { name: "ui.app", source: .Blood, allow_ffi: true }
     ]
     ffi: .Some { value: Ffi {
-        symbols: ["PlaySoundA"]
-        windows: Link { libs: ["winmm"] }
+        symbols: ["PlaySoundA", "azimute_open_log", "azimute_log"]
+        windows: Link { libs: ["winmm"], c_sources: ["native/win.c"], ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"] }
     } }
     windows: Windows { icon: "data/azimute.ico", product: "Azimute", description: "Azimute" }
     grants: [

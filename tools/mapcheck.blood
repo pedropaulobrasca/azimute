@@ -1,0 +1,92 @@
+namespace tnl.mapcheck
+
+// Dev check: every map, every floor, from far to the closest zoom, drawn like the app draws them. It must not
+// crash, and no picture may be empty. blood build tnl.mapcheck.main, run in the project folder.
+// Arguments: part and parts, to split the maps over several processes.
+
+const W: f64 = 1080.0
+const H: f64 = 800.0
+
+// Answers the tile requests with a grey tile (the images themselves are not what is checked).
+priv fn serve(mut a: tnl.app.App) needs { http.Client, std.sys.Fs } {
+    let list = std.mem.take(mut a.jobs)
+    for j in move list {
+        match move j {
+            tnl.work.Job.Tile { url } => tnl.app.arrived(mut a, tnl.work.Done.Tile { url, img: tnl.work.Pixels { w: 1, h: 1, px: [90u8, 90u8, 90u8, 255u8] } }),
+            tnl.work.Job.Svg { key, url } => { let raw = tnl.work.asset(url); tnl.app.svg_arrived(mut a, key, raw) }
+            _ => (),
+        }
+    }
+}
+
+// Share of pixels that are not the bare background, percent; -1 = a wrong size.
+priv fn filled(u: tnl.app.Upload) -> i64 {
+    if u.w == 0 || u.h == 0 || u.px.len() != u.w * u.h * 4 { return -1 }
+    let n: u64 = 0
+    let all: u64 = 0
+    let q: u64 = 0
+    while q < u.px.len() {
+        if u.px[q + 3] != 0u8 && !(u.px[q] == 13u8 && u.px[q + 1] == 15u8 && u.px[q + 2] == 12u8) { n += 1 }
+        all += 1
+        q += 28 // every 7th pixel
+    }
+    (n * 100 / all).to_i64()
+}
+
+pub fn main() -> u8 {
+    let bad: u64 = 0
+    provide { http.Client.Host } {
+        let part = std.num.parse_u64(std.sys.Env.arg(0) ?? "0") catch { _ => 0 }
+        let parts = std.num.max(1, std.num.parse_u64(std.sys.Env.arg(1) ?? "1") catch { _ => 1 })
+        let a = tnl.app.App {}
+        tnl.app.init(mut a)
+        for l in 0..tnl.app.LAYERS { a.layers[l] = true }
+        a.hidden = Set.new()
+        a.loose_min = 0
+        a.loose_item = ""
+        let keys: Vec<str> = []
+        for i in 0..a.maps.len() { if i % parts == part { keys.push(a.maps[i].0.clone()) } }
+        for key in keys {
+            a.jobs = []
+            tnl.app.switch_map(mut a, key)
+            tnl.cam.resize(mut a.cam, W, H)
+            serve(mut a)
+            let shots: u64 = 0
+            let low: i64 = 100
+            let floors = a.meta.floors.len().to_i64()
+            for f in -1..floors {
+                tnl.app.on(mut a, tnl.app.Msg.PickFloor { i: f })
+                for step in 0..4 {
+                    let (cx, cy) = ((a.sx0 + a.sx1) / 2.0, (a.sy0 + a.sy1) / 2.0)
+                    if step == 0 { tnl.cam.fit(mut a.cam, a.sx0, a.sy0, a.sx1, a.sy1) } else {
+                        a.cam.z = a.cam.min_z + (a.cam.max_z - a.cam.min_z) * step.to_f64() / 3.0
+                        tnl.cam.center_on(mut a.cam, cx, cy)
+                    }
+                    let now: u64 = 10000000000
+                    a.changed_ns = 0
+                    a.tiles_ns = 0
+                    let cam = a.cam.clone()
+                    for _ in 0..2 { // the second time with the tiles
+                        a.uploads = []
+                        a.view_dirty = true
+                        tnl.ground.render_maps(mut a, now, cam)
+                        serve(mut a)
+                    }
+                    a.loot_dirty = true
+                    tnl.loot.render(mut a, now, true)
+                    let _ = tnl.group.spots(a)
+                    let seen = false
+                    for u in a.uploads {
+                        let p = filled(u)
+                        if p < 0 { bad += 1; std.sys.Stdio.eprintln("BAD $key floor $f step $step ${u.slot} ${u.w}x${u.h} ${u.px.len()}") }
+                        if u.slot == "view" { seen = true; shots += 1; low = std.num.min(low, p); if p == 0 { std.sys.Stdio.eprintln("EMPTY $key floor $f step $step zoom ${a.cam.z}") } }
+                    }
+                    if !seen { bad += 1; std.sys.Stdio.eprintln("NO VIEW $key floor $f step $step svg ${a.has_svg}") }
+                }
+            }
+            std.sys.Stdio.eprintln("$key: $shots views, zoom to ${a.cam.max_z}, least filled $low%, groups ${a.loot_groups.len()}")
+        }
+        std.sys.Stdio.eprintln("bad: $bad")
+    }
+    if bad > 0 { 1u8 } else { 0u8 }
+}

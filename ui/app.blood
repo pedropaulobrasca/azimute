@@ -118,6 +118,7 @@ pub fn faction_color(f: str) -> str { match f { "pmc" => "#73c24c", "scav" => "#
     PinDelete { id: str }
     AutoSync
     Sounds
+    IconSize { pct: u64 }
     SetName { s: str }
     SetShots { s: str }
     SetLogs { s: str }
@@ -131,7 +132,7 @@ pub struct Upload { slot: str, px: Vec<u8>, w: u64, h: u64 }
 
 pub struct Row { k: str, v: str }
 
-pub struct Popup { title: str, icon: str, color: str, wx: f64, wy: f64, rows: Vec<Row>, text: str = "", quest: Option<tnl.qmap.Mark> = .None, pin: str = "", note: str = "", list: Vec<Row> = [] }
+pub struct Popup { title: str, icon: str, color: str, wx: f64, wy: f64, rows: Vec<Row>, text: str = "", quest: Option<tnl.qmap.Mark> = .None, pin: str = "", note: str = "", list: Vec<Row> = [], n: u64 = 1 }
 
 // A pin being placed (the dialog is open).
 pub struct NewPin { x: f64, y: Option<f64>, z: f64, label: str = "", color: u64 = 0 }
@@ -232,6 +233,8 @@ pub struct App {
     loot_px: Map<str, tnl.work.Pixels> = Map.new()
     loot_cam: tnl.cam.Cam = tnl.cam.Cam {}
     loot_ready: bool = false
+    loot_groups: Vec<tnl.group.Group> = [] // the icons on the image
+    icon_pct: u64 = 100
     loot_dirty: bool = false
     // search
     find: str = ""
@@ -279,6 +282,7 @@ pub fn init(mut a: App) needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.
     a.loose_item = pr.loose_item.clone()
     a.auto_sync = pr.auto_sync
     a.sounds = pr.sounds
+    a.icon_pct = std.num.clamp(pr.icon_size, 50, 200)
     a.q = pr.quests.clone()
     a.game = tnl.data.load(a.live.game_mode, a.cfg.language)
     a.loaded_ts = a.now
@@ -576,11 +580,38 @@ pub fn fmt(n: f64) -> str {
 
 pub fn pct(f: f64) -> str { "${std.f64.round(f * 100.0).to_i64()}%" }
 
-// The marker nearest to a click (14 px), as a popup.
-pub fn pick(a: App, cx: f64, cy: f64) -> Option<Popup> {
-    if tnl.mates.pick(a, cx, cy) is .Some(p) { return .Some(p) }
-    if tnl.pins.pick(a, cx, cy) is .Some(p) { return .Some(p) }
-    pick_in(a, LAYERS, cx, cy)
+// The marker under the mouse, a group as one.
+priv fn pointed(a: App, cx: f64, cy: f64) -> Option<Popup> {
+    let list = tnl.group.spots(a)
+    let ix = tnl.group.spot_at(list, cx, cy)
+    if ix < 0 { return .None }
+    let s = list[ix.to_u64()]
+    if s.group is .Some(g) { if g.all.len() > 1 { return .Some(tnl.group.popup(a, g)) } else { return pick_in(a, g.layer, s.x, s.y) } }
+    pick_in(a, LAYERS, s.x, s.y)
+}
+
+priv fn unpoint(mut a: App) { a.tip = .None; a.tip_ix = -1 }
+
+// A click opens what is under it; on a group it zooms in, or lists it when zooming cannot split it.
+priv fn click(mut a: App, cx: f64, cy: f64) {
+    a.popup = .None
+    if tnl.mates.pick(a, cx, cy) is .Some(p) { a.popup = .Some(p); return }
+    if tnl.pins.pick(a, cx, cy) is .Some(p) { a.popup = .Some(p); return }
+    let list = tnl.group.spots(a)
+    let ix = tnl.group.spot_at(list, cx, cy)
+    if ix >= 0 {
+        if list[ix.to_u64()].group is .Some(g) {
+            if g.all.len() > 1 && tnl.group.splits(a, g) {
+                let s = list[ix.to_u64()]
+                tnl.cam.zoom_at(mut a.cam, s.x, s.y, a.cam.z + 1.5)
+                unpoint(mut a)
+                return
+            }
+        }
+        a.popup = pointed(a, cx, cy)
+        return
+    }
+    a.popup = pick_in(a, LAYERS, cx, cy)
 }
 
 // The same in one layer only (LAYERS = every layer that is on).
@@ -790,10 +821,11 @@ pub fn on(mut a: App, move msg: Msg) needs { std.sys.Fs, std.sys.Env } {
                 a.popup = pick_in(a, L_EXTRACTS, sx, sy)
             }
         }
-        Msg.ZoomIn => tnl.cam.zoom_at(mut a.cam, a.cam.vw / 2.0, a.cam.vh / 2.0, a.cam.z + 1.0),
-        Msg.ZoomOut => tnl.cam.zoom_at(mut a.cam, a.cam.vw / 2.0, a.cam.vh / 2.0, a.cam.z - 1.0),
+        Msg.ZoomIn => { tnl.cam.zoom_at(mut a.cam, a.cam.vw / 2.0, a.cam.vh / 2.0, a.cam.z + 1.0); unpoint(mut a) }
+        Msg.ZoomOut => { tnl.cam.zoom_at(mut a.cam, a.cam.vw / 2.0, a.cam.vh / 2.0, a.cam.z - 1.0); unpoint(mut a) }
         Msg.Wheel { x, y, dy } => {
             if dy != 0.0 { tnl.cam.zoom_at(mut a.cam, x.to_f64(), y.to_f64(), a.cam.z + if dy < 0.0 { 0.5 } else { -0.5 }) }
+            unpoint(mut a)
         }
         Msg.Down { x, y, right } => {
             a.menu = 0
@@ -816,10 +848,10 @@ pub fn on(mut a: App, move msg: Msg) needs { std.sys.Fs, std.sys.Env } {
         }
         Msg.Hover { ix, x, y } => {
             a.tip_ix = ix
-            a.tip = if ix < 0 { .None } else { pick_in(a, LAYERS, x.to_f64(), y.to_f64()) }
+            a.tip = if ix < 0 { .None } else { pointed(a, x.to_f64(), y.to_f64()) }
         }
         Msg.Up { x, y } => {
-            if a.down && a.moved <= 4.0 { a.popup = pick(a, x.to_f64(), y.to_f64()) }
+            if a.down && a.moved <= 4.0 { click(mut a, x.to_f64(), y.to_f64()) }
             a.down = false
         }
         Msg.ClosePopup => { a.popup = .None }
@@ -877,6 +909,7 @@ pub fn on(mut a: App, move msg: Msg) needs { std.sys.Fs, std.sys.Env } {
             sound(mut a, "flea")
             show_toast(mut a, if a.sounds { tnl.tx.t(a, "Sounds on") } else { tnl.tx.t(a, "Sounds off") })
         }
+        Msg.IconSize { pct } => { a.icon_pct = pct; a.prefs_dirty = true; a.loot_dirty = true; unpoint(mut a) }
         Msg.SetName { s } => { a.draft.player_name = s }
         Msg.SetShots { s } => { a.draft.screenshots_path = s }
         Msg.SetLogs { s } => { a.draft.logs_path = s }
@@ -1000,5 +1033,5 @@ pub fn arrived(mut a: App, move d: tnl.work.Done) {
 }
 
 pub fn prefs(a: App) -> tnl.prefs.Prefs {
-    tnl.prefs.Prefs { layers: a.layers.clone(), faction: a.faction.clone(), follow: a.follow, trail: a.show_trail, panel: a.panel, quests: a.q.clone(), hidden_containers: a.hidden.items().clone(), types_open: a.kinds_open, auto_sync: a.auto_sync, sounds: a.sounds, loose_min: a.loose_min, loose_item: a.loose_item.clone() }
+    tnl.prefs.Prefs { layers: a.layers.clone(), faction: a.faction.clone(), follow: a.follow, trail: a.show_trail, panel: a.panel, quests: a.q.clone(), hidden_containers: a.hidden.items().clone(), types_open: a.kinds_open, auto_sync: a.auto_sync, sounds: a.sounds, loose_min: a.loose_min, loose_item: a.loose_item.clone(), icon_size: a.icon_pct }
 }

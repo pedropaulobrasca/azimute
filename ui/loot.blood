@@ -80,6 +80,7 @@ pub fn rebuild(mut a: tnl.app.App) {
         a.jobs.push(tnl.work.Job.Icon { name: n.clone() })
     }
     a.kinds = kinds
+    a.loot_groups = []
     refilter(mut a)
 }
 
@@ -121,14 +122,32 @@ pub fn blit(mut px: Vec<u8>, w: u64, h: u64, src: view tnl.work.Pixels, x: i64, 
     }
 }
 
-priv fn stamp(a: tnl.app.App, mut px: Vec<u8>, w: u64, h: u64, icon: str, spare: str, p: tnl.maps.P3) {
-    let (sx, sy) = tnl.app.spx(a, p.x, p.z)
+// An icon at the chosen size.
+priv fn sized(src: view tnl.work.Pixels, k: f64) -> tnl.work.Pixels {
+    let w = std.num.max(1.0, std.f64.round(src.w.to_f64() * k)).to_u32()
+    let h = std.num.max(1.0, std.f64.round(src.h.to_f64() * k)).to_u32()
+    let r = image.resize(image.Image { w: src.w.to_u32(), h: src.h.to_u32(), pixels: src.px.clone() }, w, h) catch { _ => return tnl.work.Pixels {} }
+    tnl.work.Pixels { w: w.to_u64(), h: h.to_u64(), px: r.pixels }
+}
+
+priv fn stamp(a: tnl.app.App, mut pix: Map<str, tnl.work.Pixels>, mut px: Vec<u8>, w: u64, h: u64, icon: str, spare: str, g: tnl.group.Group) {
+    let (sx, sy) = tnl.cam.to_screen(a.cam, g.x, g.y)
     let x = sx + MARGIN
     let y = sy + MARGIN
     if x < -20.0 || y < -20.0 || x > w.to_f64() + 20.0 || y > h.to_f64() + 20.0 { return }
-    let op: u32 = if tnl.app.on_floor(a, p) { 256u32 } else { 82u32 }
-    let im = a.loot_px.get_view_str(if a.loot_px.contains(icon) { icon } else { spare })
-    let .Some(i) = im else { return }
+    let op: u32 = if g.here { 256u32 } else { 82u32 }
+    let name = if a.loot_px.contains(icon) { icon } else { spare }
+    if !pix.contains(name) { if a.loot_px.get_view_str(name) is .Some(src) { pix.insert(name.clone(), sized(src, tnl.group.icon_k(a))) } }
+    if pix.get_view_str(name) is .Some(i) { middle(mut px, w, h, i, x, y, op) }
+    let n = g.all.len()
+    if n < 2 { return }
+    let key = "#$n"
+    if !pix.contains(key) { pix.insert(key.clone(), tnl.work.Pixels { w: 24, h: 24, px: tnl.icons.raster(tnl.icons.number_svg(n), 24) }) }
+    let half = tnl.group.size(a, g.layer) * 0.45
+    if pix.get_view_str(key) is .Some(i) { middle(mut px, w, h, i, x + half, y + half, op) }
+}
+
+priv fn middle(mut px: Vec<u8>, w: u64, h: u64, i: view tnl.work.Pixels, x: f64, y: f64, op: u32) {
     blit(mut px, w, h, i, std.f64.round(x - i.w.to_f64() / 2.0).to_i64(), std.f64.round(y - i.h.to_f64() / 2.0).to_i64(), op)
 }
 
@@ -142,6 +161,7 @@ pub fn render(mut a: tnl.app.App, now_ns: u64, still: bool) {
     let boxes = a.layers[tnl.app.L_CONTAINERS]
     let loose = a.layers[tnl.app.L_LOOSE]
     if !boxes && !loose {
+        a.loot_groups = []
         if a.loot_ready { a.loot_ready = false; a.uploads.push(tnl.app.Upload { slot: "loot", px: [], w: 0, h: 0 }) }
         return
     }
@@ -156,8 +176,19 @@ pub fn render(mut a: tnl.app.App, now_ns: u64, still: bool) {
     let w = (a.cam.vw + 2.0 * MARGIN).to_u64()
     let h = (a.cam.vh + 2.0 * MARGIN).to_u64()
     let px = Vec.filled(w * h * 4, 0u8)
-    if boxes { for c in a.data.containers { if shown(a, c.kind) { stamp(a, mut px, w, h, icon_name(c.kind), "dot", c.pos) } } }
-    if loose { for i in a.loose_on { stamp(a, mut px, w, h, "loose_loot", "dot-loose", a.data.loose[i].pos) } }
+    let groups: Vec<tnl.group.Group> = []
+    if boxes {
+        let ids: Vec<u64> = []
+        for i in 0..a.data.containers.len() { if shown(a, a.data.containers[i].kind) { ids.push(i) } }
+        groups = tnl.group.make(a, tnl.app.L_CONTAINERS, ids)
+    }
+    if loose { for g in tnl.group.make(a, tnl.app.L_LOOSE, a.loose_on) { groups.push(g.clone()) } }
+    let pix: Map<str, tnl.work.Pixels> = Map.new()
+    for g in groups {
+        if g.layer == tnl.app.L_LOOSE { stamp(a, mut pix, mut px, w, h, "loose_loot", "dot-loose", g) }
+        else { stamp(a, mut pix, mut px, w, h, icon_name(a.data.containers[g.i].kind), "dot", g) }
+    }
+    a.loot_groups = groups
     a.uploads.push(tnl.app.Upload { slot: "loot", px, w, h })
     a.loot_cam = a.cam.clone()
     a.loot_ready = true

@@ -1,0 +1,74 @@
+namespace tnl.ground
+
+// The map under everything: the SVG and the floors' tiles, made into images when the view settles.
+
+const SETTLE_NS: u64 = 120000000 // re-render the map this long after the view stops moving
+const TILES_NS: u64 = 150000000 // at most one new picture per 150 ms while tiles arrive
+const BASE_PX: f64 = 2048.0
+
+pub fn same_cam(a: tnl.cam.Cam, b: tnl.cam.Cam) -> bool { a.z == b.z && a.cx == b.cx && a.cy == b.cy && a.vw == b.vw && a.vh == b.vh }
+
+// The background of a picture: the SVG, or nothing yet when the map is tiles only.
+priv fn ground(s: tnl.app.App, w: u64, h: u64, x0: f64, y0: f64, x1: f64, y1: f64) -> Vec<u8> {
+    if s.has_svg { tnl.svgmap.render(s.svg_now.view_of(), w, h, x0, y0, x1, y1) } else { Vec.filled(w * h * 4, 0u8) }
+}
+
+// Sends the tiles a picture misses to the workers.
+priv fn ask(mut s: tnl.app.App, list: Vec<str>) {
+    for u in list {
+        if s.tiles.have.contains(u) || s.tiles.asked.contains(u) { continue }
+        let _ = s.tiles.asked.insert(u.clone())
+        s.jobs.push(tnl.work.Job.Tile { url: u.clone() })
+    }
+}
+
+// Map images to make: the whole map once per floor, the view when it settled, both again as tiles arrive.
+pub fn render_maps(mut s: tnl.app.App, now_ns: u64, last: tnl.cam.Cam) {
+    let layers = tnl.app.tile_layers(s)
+    if !s.has_svg && layers.is_empty() { return }
+    let b = tnl.app.tile_bounds(s)
+    if s.tiles_new && now_ns - s.tiles_ns >= TILES_NS {
+        s.tiles_new = false
+        s.tiles_ns = now_ns
+        s.base_dirty = true
+        s.view_dirty = true
+    }
+    if s.base_dirty {
+        s.base_dirty = false
+        let bw = s.sx1 - s.sx0
+        let bh = s.sy1 - s.sy0
+        let k = (if s.has_svg { BASE_PX } else { BASE_PX / 2.0 }) / std.num.max(bw, bh)
+        let w = std.f64.round(bw * k).to_u64()
+        let h = std.f64.round(bh * k).to_u64()
+        let px = ground(s, w, h, 0.0, 0.0, w.to_f64(), h.to_f64())
+        if layers.len() > 0 {
+            let v = tnl.tiles.View { w, h, ox: s.sx0, oy: s.sy0, k }
+            let z = tnl.tiles.level(std.f64.log2(k) - 0.5, s.meta.max_zoom)
+            ask(mut s, tnl.tiles.needed(v, b, s.meta.tile_size, z, layers))
+            tnl.tiles.paint(s.tiles, mut px, v, b, s.meta.tile_size, z, layers)
+        }
+        s.uploads.push(tnl.app.Upload { slot: "base", px, w, h })
+        s.base_ready = true
+    }
+    let fresh = s.view_ready && !s.view_dirty && same_cam(s.view_cam, s.cam)
+    if fresh || now_ns - s.changed_ns < SETTLE_NS || !same_cam(last, s.cam) { return }
+    s.view_dirty = false
+    let w = s.cam.vw.to_u64()
+    let h = s.cam.vh.to_u64()
+    let (x0, y0) = tnl.cam.to_screen(s.cam, s.sx0, s.sy0)
+    let (x1, y1) = tnl.cam.to_screen(s.cam, s.sx1, s.sy1)
+    let px = ground(s, w, h, x0, y0, x1, y1)
+    if layers.len() > 0 {
+        let (ox, oy) = tnl.cam.to_world(s.cam, 0.0, 0.0)
+        let v = tnl.tiles.View { w, h, ox, oy, k: tnl.cam.scale(s.cam) }
+        let z = tnl.tiles.level(s.cam.z, s.meta.max_zoom)
+        let need = tnl.tiles.needed(v, b, s.meta.tile_size, z, layers)
+        // keep the memory small: far away tiles go (they stay on disk)
+        if s.tiles.have.len() > 200 { let keep: Set<str> = Set.new(); for u in need { let _ = keep.insert(u.clone()) }; s.tiles.have.retain { u, _ => keep.contains(u) } }
+        ask(mut s, need)
+        tnl.tiles.paint(s.tiles, mut px, v, b, s.meta.tile_size, z, layers)
+    }
+    s.uploads.push(tnl.app.Upload { slot: "view", px, w, h })
+    s.view_cam = s.cam.clone()
+    s.view_ready = true
+}
