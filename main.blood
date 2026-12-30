@@ -127,7 +127,7 @@ fn run(move app: tnl.app.App, squad: view std.sync.Shared<std.sync.Mutex<tnl.squ
                 let deg = tnl.app.heading(s, p.x, p.z, yaw) ?? 0.0
                 if icons_done && deg != arrow_deg {
                     arrow_deg = deg
-                    s.uploads.push(tnl.app.Upload { slot: "arrow", px: tnl.icons.raster(tnl.icons.arrow_at("#f4ecd2", deg), 68), w: 68, h: 68 })
+                    s.uploads.push(tnl.app.Upload { slot: "arrow", px: tnl.icons.raster(tnl.icons.arrow_at(tnl.icons.ME, deg), 88), w: 88, h: 88 })
                 }
             }
         }

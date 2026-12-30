@@ -13,6 +13,7 @@ Package {
         symbols: ["PlaySoundA"]
         windows: Link { libs: ["winmm"] }
     } }
+    windows: Windows { icon: "data/azimute.ico", product: "Azimute", description: "Azimute" }
     grants: [
         Grant { via: ["http", "schedule"], caps: [.Clock] }
         Grant { via: ["http", "tls"], caps: [.Fs] }

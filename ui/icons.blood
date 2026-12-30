@@ -83,6 +83,8 @@ pub fn badge_svg(kind: str, color: str) -> str {
     "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 ${b.full} ${b.full}\">$shadow$ring$body${glyph_at(g, b.ink, o + b.border + b.pad, o + b.border + b.pad, gs)}</svg>"
 }
 
+pub const ME: str = "#ffe83d" // the player's own color: nothing else on the map has it
+
 // The player / squad arrow (points up at 0 deg), 32x32.
 // The arrow turned to a heading (degrees): the UI cannot rotate images.
 pub fn arrow_at(color: str, deg: f64) -> str {
