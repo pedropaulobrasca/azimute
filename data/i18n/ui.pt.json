@@ -226,5 +226,17 @@
  "Squad: friend's address": "Squad: endereço do amigo",
  "e.g. 192.168.0.10:7777": "ex.: 192.168.0.10:7777",
  "Or let friends join me (opens a port on this PC)": "Ou deixar amigos entrarem no meu (abre uma porta neste PC)",
- "Fill in your player name: friends see you by it.": "Preencha seu nome de jogador: é por ele que os amigos te veem."
+ "Fill in your player name: friends see you by it.": "Preencha seu nome de jogador: é por ele que os amigos te veem.",
+ "Keys": "Chaves",
+ "I have this key": "Tenho esta chave",
+ "Only my doors on the map": "Só as minhas portas no mapa",
+ "No keys on this map.": "Nenhuma chave neste mapa.",
+ "Tick the keys you have: their doors turn green on the map. ★ = worth having. Click a name to see its door.": "Marque as chaves que você tem: as portas delas ficam verdes no mapa. ★ = vale a pena ter. Clique no nome para ver a porta.",
+ "not on the flea": "fora do flea",
+ "uses": "usos",
+ "Marked room: rare loot, expensive key": "Sala marcada: loot raro, chave cara",
+ "Good loot for its price": "Bom loot pelo preço",
+ "Cheap and worth it": "Barata e vale a pena",
+ "Zoomed out: only the best spots. Zoom in to see them all.": "De longe: só os melhores pontos. Dê zoom para ver todos.",
+ "Quest": "Quest"
 }

@@ -79,6 +79,7 @@ pub fn icon_list() -> Vec<(str, str, u64)> {
     out.push(("boss", tnl.icons.badge_svg("boss", "#e45d50"), 52u64))
     out.push(("btr", tnl.icons.badge_svg("btr", "#9fb36a"), 52u64))
     out.push(("key", tnl.icons.badge_svg("key", "#dcc57d"), 46u64))
+    out.push(("key-mine", tnl.icons.badge_svg("key-mine", "#f1ecd0"), 46u64))
     out.push(("weapon", tnl.icons.badge_svg("weapon", "#d4834a"), 46u64))
     out.push(("switch", tnl.icons.badge_svg("switch", "#5ec7b8"), 46u64))
     out.push(("quest", tnl.icons.badge_svg("quest", "#e8ac3c"), 52u64))
@@ -420,7 +421,7 @@ priv fn markers(mut v: ui.View<tnl.app.Msg>, a: tnl.app.App) {
             let (x, y) = tnl.cam.to_screen(a.cam, g.x, g.y)
             let op: f32 = if g.here { 1.0 } else { 0.32 }
             let full = tnl.group.size(a, l)
-            badge(mut v, a, "m$n", tnl.app.layer_icon(l), x, y, full, op)
+            badge(mut v, a, "m$n", if l == tnl.app.L_LOCKS && tnl.keys.mine(a, a.data.locks[g.i].key) { "key-mine" } else { tnl.app.layer_icon(l) }, x, y, full, op)
             if g.all.len() > 1 { how_many(mut v, a, "mc$n", x + full * 0.42, y + full * 0.42, g.all.len(), op) }
             n += 1
         }
@@ -590,6 +591,14 @@ priv fn popup(mut v: ui.View<tnl.app.Msg>, a: tnl.app.App) {
                 }
             }
             if p.quest is .Some(m) { tnl.qpanel.popup_extra(mut v, a, m) }
+            if p.lock != "" {
+                let st = v.style(ui.Style { radius: 4.0, border_w: 1.0, border: .Some(c(LINE2)), bg: .Some(c(RAISE)), hover_bg: .Some(c(RAISE2)), pad: ui.Insets.xy(10.0, 7.0) })
+                v.row("own", ui.Box { gap: 8.0, align: .Center, justify: .Center, style: st }) { mut v =>
+                    tnl.qpanel.checkbox(mut v, a, tnl.keys.mine(a, p.lock))
+                    v.text("t", tnl.tx.t(a, "I have this key"), v.style(ui.Style { color: .Some(c(TEXT)), font: font(13.0, ui.FACE_MEDIUM) }))
+                }
+                v.on_click(tnl.app.Msg.KeyOwn { id: p.lock.clone() })
+            }
             if p.pin != "" {
                 let st = v.style(ui.Style { radius: 4.0, border_w: 1.0, border: .Some(c(LINE2)), bg: .Some(c(RAISE2)), hover_bg: .Some(c(0x4a2320u32)), pad: ui.Insets.xy(10.0, 7.0) })
                 v.row("del", ui.Box { gap: 6.0, align: .Center, justify: .Center, style: st }) { mut v =>
@@ -971,7 +980,7 @@ priv fn layer_count(a: tnl.app.App, i: u64) -> str {
     let n: u64 = match i {
         0 => (a.data.extracts.filter { e => e.faction == "shared" || e.faction == a.faction }).len(),
         1 => a.data.transits.len(), 2 => a.data.spawns.len(), 3 => a.data.bosses.len(), 4 => a.data.hazards.len(),
-        5 => a.data.artillery.len(), 6 => a.data.btr.len(), 7 => a.data.locks.len(), 8 => tnl.loot.shown_count(a),
+        5 => a.data.artillery.len(), 6 => a.data.btr.len(), 7 => if a.keys_mine { tnl.keys.doors(a).len() } else { a.data.locks.len() }, 8 => tnl.loot.shown_count(a),
         9 => a.loose_on.len(), 10 => a.data.weapons.len(), 11 => a.data.switches.len(), 12 => tnl.qpanel.active_here(a), 16 => a.meta.labels.len(),
         _ => std.u64.MAX,
     }
@@ -987,12 +996,13 @@ priv fn panel(mut v: ui.View<tnl.app.Msg>, a: tnl.app.App, h: f32) {
                 if a.drawer {
                     v.text("set", tnl.tx.t(a, "SETTINGS"), v.style(ui.Style { pad: ui.Insets { left: 6.0, top: 8.0, right: 14.0, bottom: 11.0, specified: true }, color: .Some(c(KHAKI)), font: ui.Font { size_pt: 13.0, face: ui.FACE_BOLD, explicit_face: true, letter_spacing: 2.0 } }))
                 }
-                let names = ["Layers", "Quests", "Raids"]
-                for i in 0..(if a.drawer { 0u64 } else { 3u64 }) {
-                    let t = i + 1
+                let names = ["Layers", "Quests", "Keys", "Raids"]
+                let at: [u64; 4] = [1, 2, 4, 3]
+                for i in 0..(if a.drawer { 0u64 } else { 4u64 }) {
+                    let t = at[i]
                     let sel = a.panel == t
                     v.col("t$i", ui.Box { w: .Hug, h: .Hug }) { mut v =>
-                        v.text("x", tnl.tx.t(a, names[i]).upper(), v.style(ui.Style { pad: ui.Insets { left: 14.0, top: 8.0, right: 14.0, bottom: 9.0, specified: true }, color: .Some(c(if sel { KHAKI } else { MUTED })), hover_color: .Some(c(TEXT)), font: ui.Font { size_pt: 12.5, face: ui.FACE_SEMIBOLD, explicit_face: true, letter_spacing: 1.0 } }))
+                        v.text("x", tnl.tx.t(a, names[i]).upper(), v.style(ui.Style { pad: ui.Insets { left: 9.0, top: 8.0, right: 9.0, bottom: 9.0, specified: true }, color: .Some(c(if sel { KHAKI } else { MUTED })), hover_color: .Some(c(TEXT)), font: ui.Font { size_pt: 12.5, face: ui.FACE_SEMIBOLD, explicit_face: true, letter_spacing: 1.0 } }))
                         v.rect("u", ui.Box { h: .Fixed { pt: 2.0 }, style: v.style(ui.Style { bg: if sel { .Some(c(KHAKI)) } else { .None } }) })
                     }
                     v.on_click(tnl.app.Msg.Tab { t })
@@ -1007,6 +1017,7 @@ priv fn panel(mut v: ui.View<tnl.app.Msg>, a: tnl.app.App, h: f32) {
                 if a.drawer { tnl.settings.tab(mut v, a) }
                 else if a.panel == 1 { layers_tab(mut v, a) }
                 else if a.panel == 3 { tnl.raids.tab(mut v, a) }
+                else if a.panel == 4 { tnl.keys.tab(mut v, a) }
                 else { tnl.qpanel.tab(mut v, a) }
             }
         }
@@ -1062,6 +1073,7 @@ priv fn loose_filter(mut v: ui.View<tnl.app.Msg>, a: tnl.app.App) {
                 tnl.settings.choice(mut v, "m$i", if m == 0 { tnl.tx.t(a, "Any") } else if m >= 1000000 { "${m / 1000000}M+" } else { "${m / 1000}k+" }, a.loose_min == m, tnl.app.Msg.LooseMin { min: m })
             }
         }
+        if tnl.loot.zoom_min(a) > 0.0 { v.text_box("zoom", tnl.tx.t(a, "Zoomed out: only the best spots. Zoom in to see them all."), .Fill, .Hug, v.style(ui.Style { color: .Some(c(MUTED)), font: font(12.0, ui.FACE_REGULAR) })) }
         field(mut v, "item", tnl.tx.t(a, "Only with this item, e.g. LEDX"), a.loose_item, 296.0, false) { move s => tnl.app.Msg.LooseItem { s } }
     }
 }

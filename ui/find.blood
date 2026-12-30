@@ -94,25 +94,30 @@ pub fn step(mut a: tnl.app.App, down: bool) {
     a.hit = if down { (a.hit + 1) % n } else { (a.hit + n - 1) % n }
 }
 
+// Shows a place up close, on its floor, with its layer on.
+pub fn go(mut a: tnl.app.App, layer: u64, p: tnl.maps.P3) {
+    a.find_open = false
+    a.focus = "none"
+    a.follow = false
+    a.layers[layer] = true
+    let (wx, wy) = tnl.app.wpx(a, p.x, p.z)
+    a.cam.z = std.num.max(a.cam.z, std.num.min(a.cam.max_z, a.meta.max_zoom - 2.0))
+    tnl.cam.center_on(mut a.cam, wx, wy)
+    let f = tnl.meta.floor_of(a.meta, p.x, p.y, p.z)
+    if f != a.floor { a.floor_auto = false; tnl.app.set_floor(mut a, f) }
+}
+
 pub fn pick(mut a: tnl.app.App, i: u64) needs { std.sys.Fs } {
     if i >= a.hits.len() { return }
     let h = a.hits[i].clone()
     if h.map != "" { tnl.app.switch_map(mut a, h.map) }
-    a.find_open = false
-    a.focus = "none"
-    a.follow = false
-    a.layers[h.layer] = true
     if h.kind != "" { let _ = a.hidden.remove(h.kind) }
     tnl.loot.changed(mut a)
     if h.mark is .Some(m) {
         let id = a.game.tasks.tasks[m.task].id.clone()
         if !a.q.active.contains(id) { tnl.qmap.toggle(mut a, m.task) }
     }
-    let (wx, wy) = tnl.app.wpx(a, h.p.x, h.p.z)
-    a.cam.z = std.num.max(a.cam.z, std.num.min(a.cam.max_z, a.meta.max_zoom - 2.0))
-    tnl.cam.center_on(mut a.cam, wx, wy)
-    let f = tnl.meta.floor_of(a.meta, h.p.x, h.p.y, h.p.z)
-    if f != a.floor { a.floor_auto = false; tnl.app.set_floor(mut a, f) }
+    go(mut a, h.layer, h.p)
     if h.mark is .Some(m) { a.popup = .Some(tnl.qmap.popup(a, m)); return }
     let (sx, sy) = tnl.app.spx(a, h.p.x, h.p.z)
     a.popup = tnl.app.pick_in(a, h.layer, sx, sy)

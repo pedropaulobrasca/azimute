@@ -66,6 +66,7 @@ pub fn make(a: tnl.app.App, layer: u64, ids: Vec<u64>) -> Vec<Group> {
 }
 
 pub fn whole(a: tnl.app.App, layer: u64) -> Vec<Group> {
+    if layer == tnl.app.L_LOCKS { return make(a, layer, tnl.keys.doors(a)) }
     let ids: Vec<u64> = []
     for i in 0..count(a, layer) { ids.push(i) }
     make(a, layer, ids)

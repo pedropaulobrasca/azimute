@@ -61,6 +61,7 @@ pub fn badge_of(kind: str, color: str) -> Badge {
         "extract" => Badge { full: 34.0, size: 30.0, pad: 5.0, radius: 7.0, border: 2.0, fill: color.clone(), ink: "#0d0f0c", ring: true, dashed: false },
         "transit" => Badge { full: 32.0, size: 28.0, pad: 5.0, radius: 7.0, border: 2.0, fill: color.clone(), ink: "#0d0f0c", ring: true, dashed: false },
         "boss" => Badge { full: 26.0, size: 22.0, pad: 3.0, radius: 11.0, border: 1.5, fill: "rgba(13,15,12,0.9)", ink: color.clone(), ring: false, dashed: false },
+        "key-mine" => Badge { full: 23.0, size: 19.0, pad: 2.5, radius: 5.0, border: 1.5, fill: "#73c24c", ink: "#0d0f0c", ring: false, dashed: false },
         "key" | "weapon" | "switch" => Badge { full: 23.0, size: 19.0, pad: 2.5, radius: 5.0, border: 1.5, fill: "rgba(13,15,12,0.9)", ink: color.clone(), ring: false, dashed: false },
         "quest" => Badge { full: 26.0, size: 22.0, pad: 3.0, radius: 11.0, border: 1.5, fill: "rgba(40,28,6,0.92)", ink: color.clone(), ring: false, dashed: false },
         "quest-item" => Badge { full: 26.0, size: 22.0, pad: 3.0, radius: 11.0, border: 1.5, fill: "rgba(40,28,6,0.92)", ink: color.clone(), ring: false, dashed: true },
@@ -70,7 +71,7 @@ pub fn badge_of(kind: str, color: str) -> Badge {
 
 pub fn badge_svg(kind: str, color: str) -> str {
     let b = badge_of(kind, color)
-    let g = if kind == "quest-item" { "quest" } else { kind }
+    let g = if kind == "quest-item" { "quest" } else if kind == "key-mine" { "key" } else { kind }
     let o = (b.full - b.size) / 2.0
     let h = b.border / 2.0
     let inner = b.size - b.border

@@ -98,6 +98,9 @@ pub fn faction_color(f: str) -> str { match f { "pmc" => "#73c24c", "scav" => "#
     KindToggle { i: u64 } // container type filter
     KindsAll { on: bool }
     KindsOpen
+    KeyOwn { id: str }
+    KeyShow { id: str }
+    KeysMine
     Preset { i: u64 }
     LooseMin { min: u64 }
     LooseItem { s: str }
@@ -132,7 +135,7 @@ pub struct Upload { slot: str, px: Vec<u8>, w: u64, h: u64 }
 
 pub struct Row { k: str, v: str }
 
-pub struct Popup { title: str, icon: str, color: str, wx: f64, wy: f64, rows: Vec<Row>, text: str = "", quest: Option<tnl.qmap.Mark> = .None, pin: str = "", note: str = "", list: Vec<Row> = [], n: u64 = 1 }
+pub struct Popup { title: str, icon: str, color: str, wx: f64, wy: f64, rows: Vec<Row>, text: str = "", quest: Option<tnl.qmap.Mark> = .None, pin: str = "", note: str = "", list: Vec<Row> = [], n: u64 = 1, lock: str = "" }
 
 // A pin being placed (the dialog is open).
 pub struct NewPin { x: f64, y: Option<f64>, z: f64, label: str = "", color: u64 = 0 }
@@ -229,6 +232,11 @@ pub struct App {
     kinds_open: bool = false
     loose_min: u64 = 0 // roubles
     loose_item: str = ""
+    // keys
+    my_keys: Set<str> = Set.new()
+    keys_mine: bool = false // only the doors of those on the map
+    key_list: Vec<tnl.keys.Key> = [] // of the shown map
+    loose_best: Vec<f64> = [] // the best price on each loose loot spot
     loose_on: Vec<u64> = [] // the loose loot that passes the filter (indices)
     loot_px: Map<str, tnl.work.Pixels> = Map.new()
     loot_cam: tnl.cam.Cam = tnl.cam.Cam {}
@@ -275,9 +283,11 @@ pub fn init(mut a: App) needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.
     a.faction = if pr.faction == "scav" { "scav" } else { "pmc" }
     a.follow = pr.follow
     a.show_trail = pr.trail
-    a.panel = std.num.min(pr.panel, 3)
+    a.panel = std.num.min(pr.panel, 4)
     for k in pr.hidden_containers { let _ = a.hidden.insert(k.clone()) }
     a.kinds_open = pr.types_open
+    for k in pr.my_keys { let _ = a.my_keys.insert(k.clone()) }
+    a.keys_mine = pr.keys_mine
     a.loose_min = pr.loose_min
     a.loose_item = pr.loose_item.clone()
     a.auto_sync = pr.auto_sync
@@ -335,6 +345,7 @@ priv fn new_game(mut a: App, move g: tnl.data.Game) {
     if a.auto_sync { tnl.qmap.sync(mut a) }
     tnl.qmap.rebuild(mut a)
     tnl.loot.rebuild(mut a)
+    tnl.keys.rebuild(mut a)
 }
 
 // ---------------------------------------------------------------- map
@@ -389,6 +400,7 @@ pub fn switch_map(mut a: App, key: str) needs { std.sys.Fs } {
     tnl.qmap.rebuild(mut a)
     a.loot_ready = false
     tnl.loot.rebuild(mut a)
+    tnl.keys.rebuild(mut a)
     if a.live.player is .Some(p) { if tnl.live.normalize_map(p.map) == key { auto_floor(mut a) } }
     if a.live.map != key { a.live.map = key.clone(); a.live.dirty = true }
 }
@@ -664,6 +676,7 @@ pub fn pick_in(a: App, only: u64, cx: f64, cy: f64) -> Option<Popup> {
     }
     if on_layer(a, only, L_LOCKS) {
         for l in a.data.locks {
+            if only == LAYERS && a.keys_mine && !tnl.keys.mine(a, l.key) { continue }
             let (sx, sy) = spx(a, l.pos.x, l.pos.z)
             let d = dist2(sx, sy, cx, cy)
             if d < bd {
@@ -676,7 +689,7 @@ pub fn pick_in(a: App, only: u64, cx: f64, cy: f64) -> Option<Popup> {
                     if it.last_low > 0.0 { rows.push(Row { k: "Last low", v: rub(it.last_low) }) }
                 }
                 rows.push(coord(l.pos))
-                best = .Some(Popup { title: name, icon: "key", color: "#dcc57d", wx: wpx(a, l.pos.x, l.pos.z).0, wy: wpx(a, l.pos.x, l.pos.z).1, rows })
+                best = .Some(Popup { title: name, icon: "key", color: "#dcc57d", wx: wpx(a, l.pos.x, l.pos.z).0, wy: wpx(a, l.pos.x, l.pos.z).1, rows, lock: l.key.clone() })
             }
         }
     }
@@ -724,6 +737,7 @@ pub fn pick_in(a: App, only: u64, cx: f64, cy: f64) -> Option<Popup> {
     }
     if on_layer(a, only, L_LOOSE) {
         for li in a.loose_on {
+            if only == LAYERS && !tnl.loot.near_enough(a, li) { continue }
             let l = a.data.loose[li]
             let (sx, sy) = spx(a, l.pos.x, l.pos.z)
             let d = dist2(sx, sy, cx, cy)
@@ -863,6 +877,9 @@ pub fn on(mut a: App, move msg: Msg) needs { std.sys.Fs, std.sys.Env } {
         Msg.QuestGuide { t } => tnl.qmap.toggle_guide(mut a, t),
         Msg.Open { url } => { a.jobs.push(tnl.work.Job.Browse { url }) }
         Msg.KindToggle { i } => tnl.loot.toggle(mut a, i),
+        Msg.KeyOwn { id } => tnl.keys.own(mut a, id),
+        Msg.KeyShow { id } => tnl.keys.show(mut a, id),
+        Msg.KeysMine => tnl.keys.only_mine(mut a),
         Msg.KindsAll { on } => tnl.loot.all(mut a, on),
         Msg.Preset { i } => { a.layers = preset(i); a.prefs_dirty = true; a.loot_dirty = true; a.popup = .None }
         Msg.LooseMin { min } => { a.loose_min = min; tnl.loot.refilter(mut a); a.prefs_dirty = true }
@@ -1033,5 +1050,5 @@ pub fn arrived(mut a: App, move d: tnl.work.Done) {
 }
 
 pub fn prefs(a: App) -> tnl.prefs.Prefs {
-    tnl.prefs.Prefs { layers: a.layers.clone(), faction: a.faction.clone(), follow: a.follow, trail: a.show_trail, panel: a.panel, quests: a.q.clone(), hidden_containers: a.hidden.items().clone(), types_open: a.kinds_open, auto_sync: a.auto_sync, sounds: a.sounds, loose_min: a.loose_min, loose_item: a.loose_item.clone(), icon_size: a.icon_pct }
+    tnl.prefs.Prefs { layers: a.layers.clone(), faction: a.faction.clone(), follow: a.follow, trail: a.show_trail, panel: a.panel, quests: a.q.clone(), hidden_containers: a.hidden.items().clone(), types_open: a.kinds_open, auto_sync: a.auto_sync, sounds: a.sounds, loose_min: a.loose_min, loose_item: a.loose_item.clone(), icon_size: a.icon_pct, my_keys: a.my_keys.items().clone(), keys_mine: a.keys_mine }
 }

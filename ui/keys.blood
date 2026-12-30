@@ -1,0 +1,128 @@
+namespace tnl.keys
+
+// The keys tab: what opens on the shown map, the keys the user has, and which ones are worth having.
+
+pub struct Key { id: str, name: str, price: f64, uses: u64, tip: str, quests: Vec<str> }
+
+const MARKED: str = "Marked room: rare loot, expensive key"
+const GOOD: str = "Good loot for its price"
+const CHEAP: str = "Cheap and worth it"
+
+// Hand-picked, December 2026: rooms whose usual loot is worth clearly more than one use of the key
+// (PvP prices). By tarkov.dev's normalizedName. Review it when a patch changes the loot.
+pub fn tip(normalized: str) -> str {
+    match normalized {
+        "dorm-room-314-marked-key" | "rb-vo-marked-key" | "rb-pkpm-marked-key" | "rb-bk-marked-key"
+            | "abandoned-factory-marked-key" | "mysterious-room-marked-key" => MARKED,
+        "dorm-overseer-key" | "ultra-medical-storage-key" | "necruspharm-pharmacy-key" | "rb-orb2-key" | "rb-orb3-key"
+            | "rb-pkpts-key" | "rb-kprl-key" | "health-resort-west-wing-room-301-key" | "health-resort-east-wing-room-226-key"
+            | "relaxation-room-key" | "concordia-apartment-64-key" | "tarbank-cash-register-department-key" | "old-house-room-key" => GOOD,
+        "company-directors-room-key" | "object-21ws-keycard" | "merin-car-trunk-key" | "concordia-security-room-key"
+            | "cargo-container-mesh-door-key" | "zmeisky-5-apartment-20-key" => CHEAP,
+        _ => "",
+    }
+}
+
+pub fn mine(a: tnl.app.App, id: str) -> bool { a.my_keys.contains(id) }
+
+// The doors to draw (indices): the user's first, so a group shows as theirs.
+pub fn doors(a: tnl.app.App) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..a.data.locks.len() { if mine(a, a.data.locks[i].key) { out.push(i) } }
+    if a.keys_mine { return out }
+    for i in 0..a.data.locks.len() { if !mine(a, a.data.locks[i].key) { out.push(i) } }
+    out
+}
+
+priv fn needs_key(t: tnl.tasks.Task, id: str) -> bool {
+    for k in t.keys { if k.any.contains(id) { return true } }
+    for o in t.objectives { for any in o.keys { if any.contains(id) { return true } } }
+    false
+}
+
+// New map or new data: its keys, the recommended first, then by price.
+pub fn rebuild(mut a: tnl.app.App) {
+    let seen: Set<str> = Set.new()
+    let out: Vec<Key> = []
+    for l in a.data.locks {
+        if seen.contains(l.key) { continue }
+        let _ = seen.insert(l.key.clone())
+        let .Some(it) = a.game.items.get_view_str(l.key) else { continue }
+        let quests: Vec<str> = []
+        for t in a.game.tasks.tasks { if needs_key(t, l.key) { quests.push(t.name.clone()) } }
+        out.push(Key { id: l.key.clone(), name: it.name.clone(), price: tnl.loot.worth(it), uses: it.uses, tip: tip(it.normalized), quests })
+    }
+    out.sort_by { x, y => if (x.tip == "") != (y.tip == "") { (x.tip == "").cmp(y.tip == "") } else { y.price.cmp(x.price) } }
+    a.key_list = out
+}
+
+pub fn own(mut a: tnl.app.App, id: str) {
+    if !a.my_keys.remove(id) { let _ = a.my_keys.insert(id.clone()) }
+    a.prefs_dirty = true
+}
+
+pub fn only_mine(mut a: tnl.app.App) {
+    a.keys_mine = !a.keys_mine
+    if a.keys_mine { a.layers[tnl.app.L_LOCKS] = true }
+    a.prefs_dirty = true
+}
+
+// Goes to a door of the key; again goes to its next door.
+pub fn show(mut a: tnl.app.App, id: str) {
+    let ps: Vec<tnl.maps.P3> = []
+    for l in a.data.locks { if l.key == id { ps.push(l.pos) } }
+    if ps.is_empty() { return }
+    let at: u64 = 0
+    if a.popup is .Some(p) {
+        for i in 0..ps.len() {
+            let (x, y) = tnl.app.wpx(a, ps[i].x, ps[i].z)
+            if p.lock == id && p.wx == x && p.wy == y { at = (i + 1) % ps.len() }
+        }
+    }
+    let p = ps[at]
+    tnl.find.go(mut a, tnl.app.L_LOCKS, p)
+    let (sx, sy) = tnl.app.spx(a, p.x, p.z)
+    a.popup = tnl.app.pick_in(a, tnl.app.L_LOCKS, sx, sy)
+}
+
+pub fn tab(mut v: ui.View<tnl.app.Msg>, a: tnl.app.App) {
+    let muted = v.style(ui.Style { color: .Some(tnl.draw.c(tnl.draw.MUTED)), font: tnl.draw.font(12.0, ui.FACE_REGULAR) })
+    v.text_box("hint", tnl.tx.t(a, "Tick the keys you have: their doors turn green on the map. ★ = worth having. Click a name to see its door."), .Fill, .Hug, muted)
+    v.row("mine", ui.Box { w: .Fixed { pt: 334.0 }, pad: ui.Insets.xy(0.0, 8.0) }) { mut v =>
+        tnl.settings.choice(mut v, "m", tnl.tx.t(a, "Only my doors on the map"), a.keys_mine, tnl.app.Msg.KeysMine)
+    }
+    if a.key_list.is_empty() { v.text_box("none", tnl.tx.t(a, "No keys on this map."), .Fill, .Hug, muted) }
+    for i in 0..a.key_list.len() {
+        let k = a.key_list[i]
+        let on = mine(a, k.id)
+        v.row("k${k.id}", ui.Box { w: .Fixed { pt: 334.0 }, gap: 4.0, align: .Start }) { mut v =>
+            v.col("own", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets.xy(5.0, 8.0) }) { mut v => tnl.qpanel.checkbox(mut v, a, on) }
+            v.on_click(tnl.app.Msg.KeyOwn { id: k.id.clone() })
+            v.col("go", ui.Box { w: .Fill, gap: 1.0, pad: ui.Insets.xy(5.0, 6.0), style: v.style(ui.Style { radius: 4.0, hover_bg: .Some(tnl.draw.c(tnl.draw.RAISE)) }) }) { mut v =>
+                v.text_box("n", "${if k.tip != "" { "★ " } else { "" }}${k.name}", .Fill, .Hug, v.style(ui.Style { color: .Some(tnl.draw.c(if k.tip != "" { tnl.draw.KHAKI } else { tnl.draw.TEXT })), font: tnl.draw.font(13.5, ui.FACE_MEDIUM) }))
+                let price = if k.price > 0.0 { tnl.app.rub(k.price) } else { tnl.tx.t(a, "not on the flea") }
+                v.text("p", "$price${if k.uses > 0 { " · ${k.uses} ${tnl.tx.t(a, "uses")}" } else { "" }}", muted)
+                if k.tip != "" { v.text_box("t", tnl.tx.t(a, k.tip), .Fill, .Hug, v.style(ui.Style { color: .Some(tnl.draw.c(tnl.draw.TEXT2)), font: tnl.draw.font(12.0, ui.FACE_REGULAR) })) }
+                if k.quests.len() > 0 { v.text_box("q", "${tnl.tx.t(a, "Quest")}: ${std.text.join(k.quests, ", ")}", .Fill, .Hug, v.style(ui.Style { color: .Some(tnl.draw.c(0xe8ac3cu32)), font: tnl.draw.font(12.0, ui.FACE_REGULAR) })) }
+            }
+            v.on_click(tnl.app.Msg.KeyShow { id: k.id.clone() })
+        }
+    }
+}
+
+priv fn door(k: str) -> tnl.maps.Lock { tnl.maps.Lock { kind: "door", key: k.clone(), power: false, pos: tnl.maps.P3 {} } }
+
+test "recommended keys come first, my doors before the others" {
+    let a = tnl.app.App {}
+    a.game.items.insert("x", tnl.items.Item { id: "x", name: "X", avg24h: 900.0 })
+    a.game.items.insert("y", tnl.items.Item { id: "y", name: "Y", normalized: "rb-vo-marked-key", avg24h: 5.0 })
+    a.data.locks = [door("x"), door("y"), door("x")]
+    rebuild(mut a)
+    assert a.key_list.len() == 2 && a.key_list[0].id == "y" && a.key_list[0].tip == MARKED
+    own(mut a, "y")
+    assert doors(a) == [1, 0, 2]
+    a.keys_mine = true
+    assert doors(a) == [1]
+    own(mut a, "y")
+    assert doors(a).is_empty()
+}

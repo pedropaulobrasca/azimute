@@ -14,13 +14,27 @@ pub fn worth(it: tnl.items.Item) -> f64 { if it.avg24h > 0.0 { it.avg24h } else 
 // Is this the item of a lower case search text?
 pub fn named(it: tnl.items.Item, q: str) -> bool { it.name.lower().contains(q) || it.short.lower().contains(q) || it.en.lower().contains(q) }
 
+// Seen from afar "Any" shows only the spots that can hold something expensive; closer in, all of them.
+// 0 = no limit. A filter the user chose always shows in full.
+pub fn zoom_min(a: tnl.app.App) -> f64 {
+    if a.loose_min > 0 || a.loose_item.trim() != "" { return 0.0 }
+    let ppm = tnl.cam.scale(a.cam) * std.f64.abs(a.meta.t0) // screen points per metre
+    if ppm < 1.6 { 300000.0 } else if ppm < 3.2 { 200000.0 } else { 0.0 }
+}
+
+pub fn near_enough(a: tnl.app.App, i: u64) -> bool { a.loose_best[i] >= zoom_min(a) }
+
 // The loose loot that can hold something at or over the minimum price and the item asked for.
 pub fn refilter(mut a: tnl.app.App) {
     let q = a.loose_item.trim().lower()
     let min = a.loose_min.to_f64()
     let ok: Map<str, bool> = Map.new() // by item: each is on many spots
     let out: Vec<u64> = []
+    a.loose_best = []
     for i in 0..a.data.loose.len() {
+        let best = 0.0
+        for id in a.data.loose[i].items { if a.game.items.get_view_str(id) is .Some(it) { best = std.num.max(best, worth(it)) } }
+        a.loose_best.push(best)
         if q == "" && a.loose_min == 0 { out.push(i); continue }
         for id in a.data.loose[i].items {
             if !ok.contains(id) {
@@ -182,7 +196,7 @@ pub fn render(mut a: tnl.app.App, now_ns: u64, still: bool) {
         for i in 0..a.data.containers.len() { if shown(a, a.data.containers[i].kind) { ids.push(i) } }
         groups = tnl.group.make(a, tnl.app.L_CONTAINERS, ids)
     }
-    if loose { for g in tnl.group.make(a, tnl.app.L_LOOSE, a.loose_on) { groups.push(g.clone()) } }
+    if loose { for g in tnl.group.make(a, tnl.app.L_LOOSE, a.loose_on.filter { i => near_enough(a, i) }) { groups.push(g.clone()) } }
     let pix: Map<str, tnl.work.Pixels> = Map.new()
     for g in groups {
         if g.layer == tnl.app.L_LOOSE { stamp(a, mut pix, mut px, w, h, "loose_loot", "dot-loose", g) }
@@ -201,6 +215,10 @@ test "loose loot filter" {
     a.data.loose = [tnl.maps.Loose { items: ["b"], pos: tnl.maps.P3 {} }, tnl.maps.Loose { items: ["b", "a"], pos: tnl.maps.P3 {} }]
     refilter(mut a)
     assert a.loose_on.len() == 2
+    a.meta.t0 = 1.0 // 1 point per metre: far
+    assert !near_enough(a, 0) && near_enough(a, 1)
+    a.cam.z = 3.0
+    assert near_enough(a, 0)
     a.loose_min = 50000
     refilter(mut a)
     assert a.loose_on.len() == 1 && a.loose_on[0] == 1

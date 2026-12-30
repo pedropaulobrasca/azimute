@@ -20,6 +20,8 @@ pub struct Prefs {
     loose_min: u64 = 0
     loose_item: str = ""
     icon_size: u64 = 100 // percent
+    my_keys: Vec<str> = []
+    keys_mine: bool = false
 }
 
 pub fn load() -> Prefs needs { std.sys.Fs } {

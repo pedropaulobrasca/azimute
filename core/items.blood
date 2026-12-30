@@ -31,6 +31,7 @@ pub struct Item {
     ammo: Option<Ammo> = .None
     med: Option<Med> = .None
     gun: str = ""
+    uses: u64 = 0 // of a key
 }
 
 pub fn caliber(raw: str) -> str {
@@ -114,6 +115,7 @@ pub fn parse(text: [u8], d: Map<str, str>, en: Map<str, str>, other_lang: bool, 
                         projectiles: tnl.j.u(pr, "projectileCount", 1)
                     })
                 }
+                if pt == "ItemPropertiesKey" { item.uses = tnl.j.u(pr, "uses", 0) }
                 let mk = med_kind(pt)
                 if mk != "" && item.types.contains("meds") {
                     item.med = .Some(Med { kind: mk, cures: tnl.j.strs(pr, "cures"), hp: tnl.j.f(pr, "hitpoints", 0.0), uses: tnl.j.u(pr, "uses", 1), time: tnl.j.f(pr, "useTime", 0.0), pain: tnl.j.f(pr, "painkillerDuration", 0.0) })
