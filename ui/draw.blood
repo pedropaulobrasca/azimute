@@ -540,6 +540,10 @@ priv fn row_of(p: tnl.app.Popup, key: str) -> str {
     ""
 }
 
+// The node just made keeps the wheel over it for its own scrolling: without a listener of
+// its own, the map under it takes the wheel to zoom.
+pub fn own_wheel(mut v: ui.View<tnl.app.Msg>) { v.on_input() { move e => ui.Reply.Pass } }
+
 priv fn popup(mut v: ui.View<tnl.app.Msg>, a: tnl.app.App) {
     let .Some(p) = a.popup else { return }
     let (sx, sy) = tnl.cam.to_screen(a.cam, p.wx, p.wy)
@@ -562,9 +566,11 @@ priv fn popup(mut v: ui.View<tnl.app.Msg>, a: tnl.app.App) {
                 v.on_click(tnl.app.Msg.ClosePopup)
             }
             v.rect("hr", ui.Box { h: .Fixed { pt: 1.0 }, style: v.style(ui.Style { bg: .Some(c(LINE)) }) })
+            // everything under the title scrolls as one; the key starts a new popup at its top
+            v.scroll("b-${p.title}-${p.wx}", ui.Box { w: .Fill, h: .Hug, max_h: std.num.max(40.0, room - 56.0).to_f32(), gap: 2.0 }) { mut v =>
             if p.text != "" { v.text_box("txt", tnl.tx.t(a, p.text), .Fill, .Hug, v.style(ui.Style { color: .Some(c(TEXT2)), font: font(13.0, ui.FACE_REGULAR), pad: ui.Insets.xy(0.0, 4.0) })) }
             if p.list.len() > 0 {
-                v.scroll("list", ui.Box { w: .Fill, h: .Hug, max_h: 220.0 }) { mut v =>
+                v.col("list", ui.Box { w: .Fill, h: .Hug }) { mut v =>
                     for i in 0..p.list.len() {
                         let r = p.list[i]
                         v.row("i$i", ui.Box { gap: 10.0, align: .Center, pad: ui.Insets { left: 0.0, top: 3.0, right: 8.0, bottom: 3.0, specified: true } }) { mut v =>
@@ -592,7 +598,9 @@ priv fn popup(mut v: ui.View<tnl.app.Msg>, a: tnl.app.App) {
                 }
                 v.on_click(tnl.app.Msg.PinDelete { id: p.pin.clone() })
             }
+            }
         }
+        own_wheel(mut v)
     }
 }
 
@@ -917,8 +925,9 @@ priv fn results(mut v: ui.View<tnl.app.Msg>, a: tnl.app.App, w: f32) {
     let me: Option<tnl.state.Player> = if tnl.app.on_this_map(a) { a.live.player.clone() } else { .None }
     at(mut v, "find-list", w - 598.0, TOP_H - 2.0) { mut v =>
         let st = v.style(ui.Style { pad: ui.Insets.all(4.0), radius: 6.0, border_w: 1.0, border: .Some(c(LINE2)), bg: .Some(c(PANEL_SOLID)), shadow_blur: 28.0, shadow_dy: 8.0, shadow_alpha: 0.55 })
+        v.col("list", ui.Box { w: .Hug, h: .Hug }) { mut v =>
         v.scroll("rows", ui.Box { w: .Fixed { pt: 460.0 }, h: .Hug, max_h: 460.0, style: st }) { mut v =>
-            if a.hits.is_empty() { v.text("none", tnl.tx.t(a, "No matches on this map"), v.style(ui.Style { color: .Some(c(MUTED)), font: font(13.5, ui.FACE_REGULAR), pad: ui.Insets.xy(8.0, 7.0) })) }
+            if a.hits.is_empty() { v.text("none", tnl.tx.t(a, "No matches"), v.style(ui.Style { color: .Some(c(MUTED)), font: font(13.5, ui.FACE_REGULAR), pad: ui.Insets.xy(8.0, 7.0) })) }
             for i in 0..a.hits.len() {
                 let h = a.hits[i]
                 let rs = v.style(ui.Style { radius: 4.0, bg: if i == a.hit { .Some(c(RAISE2)) } else { .None }, hover_bg: .Some(c(RAISE2)) })
@@ -929,11 +938,14 @@ priv fn results(mut v: ui.View<tnl.app.Msg>, a: tnl.app.App, w: f32) {
                         v.text("l", "${short(tnl.tx.t(a, h.label), 54)}${if h.n > 1 { "  ×${h.n}" } else { "" }}", v.style(ui.Style { color: .Some(c(TEXT)), font: font(13.5, ui.FACE_SEMIBOLD) }))
                         v.text("s", short(h.sub, 66), v.style(ui.Style { color: .Some(c(MUTED)), font: font(12.0, ui.FACE_REGULAR) }))
                     }
-                    if me is .Some(p) { v.text("d", "${std.f64.round(std.f64.hypot(h.p.x - p.x, h.p.z - p.z)).to_i64()}m", v.style(ui.Style { color: .Some(c(TEXT2)), font: mono(11.0) })) }
+                    if h.map != "" { v.text("m", tnl.app.map_name(a, h.map), v.style(ui.Style { color: .Some(c(KHAKI)), font: font(12.0, ui.FACE_SEMIBOLD) })) }
+                    else if me is .Some(p) { v.text("d", "${std.f64.round(std.f64.hypot(h.p.x - p.x, h.p.z - p.z)).to_i64()}m", v.style(ui.Style { color: .Some(c(TEXT2)), font: mono(11.0) })) }
                 }
                 v.on_click(tnl.app.Msg.FindPick { i })
             }
         }
+        }
+        own_wheel(mut v)
     }
     v.key(.Enter, ui.Mods {}, tnl.app.Msg.FindPick { i: a.hit })
     v.key(.Down, ui.Mods {}, tnl.app.Msg.FindStep { down: true })

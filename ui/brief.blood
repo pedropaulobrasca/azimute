@@ -163,4 +163,5 @@ pub fn draw(mut v: ui.View<tnl.app.Msg>, a: tnl.app.App, max_h: f32) {
             for i in 0..d.transits.len() { way(mut v, "t$i", d.transits[i].name, "#a873ea", []) }
         }
     }
+    tnl.draw.own_wheel(mut v)
 }

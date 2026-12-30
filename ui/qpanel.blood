@@ -75,8 +75,10 @@ priv fn picture(mut v: ui.View<tnl.app.Msg>, a: tnl.app.App, i: u64, b: tnl.wiki
         } else {
             let failed = a.pics.contains(b.src)
             v.row("wait", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: if failed { 28.0 } else { w * 0.56 } }, align: .Center, justify: .Center, style: v.style(ui.Style { radius: 4.0, bg: .Some(tnl.draw.c(tnl.draw.RAISE)) }) }) { mut v =>
-                v.text("t", if failed { tnl.tx.t(a, "picture not available") } else { tnl.tx.t(a, "loading picture…") }, v.style(ui.Style { color: .Some(tnl.draw.c(tnl.draw.MUTED)), font: tnl.draw.font(11.5, ui.FACE_REGULAR) }))
+                v.text("t", if failed { tnl.tx.t(a, "Open the picture in the browser") } else { tnl.tx.t(a, "loading picture…") }, v.style(ui.Style { color: .Some(tnl.draw.c(tnl.draw.MUTED)), font: tnl.draw.font(11.5, ui.FACE_REGULAR) }))
             }
+            // the wiki sometimes refuses programs; a browser always gets it
+            if failed { v.on_click(tnl.app.Msg.Open { url: b.full.clone() }) }
         }
         if b.cap != "" { v.text_box("c", b.cap, .Fill, .Hug, v.style(ui.Style { color: .Some(tnl.draw.c(tnl.draw.MUTED)), font: tnl.draw.font(11.5, ui.FACE_REGULAR) })) }
     }
@@ -179,7 +181,7 @@ pub fn popup_extra(mut v: ui.View<tnl.app.Msg>, a: tnl.app.App, m: tnl.qmap.Mark
     if t.wiki == "" { return }
     let .Some(g) = a.guides.get_view_str(t.id) else { note(mut v, "wait", tnl.tx.t(a, "Loading pictures from the wiki…")); return }
     let n: u64 = 0
-    v.scroll("pics", ui.Box { w: .Fill, h: .Hug, max_h: 250.0 }) { mut v =>
+    v.col("pics", ui.Box { w: .Fill, h: .Hug }) { mut v =>
         for i in 0..g.blocks.len() {
             if g.blocks[i].src == "" || n >= 6 { continue }
             picture(mut v, a, i, g.blocks[i], 294.0)

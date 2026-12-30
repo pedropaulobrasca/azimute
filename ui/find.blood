@@ -1,11 +1,11 @@
 namespace tnl.find
 
 // The search box: extracts, keys, containers, bosses, spawns, weapons, switches and quest objectives of the
-// shown map.
+// shown map, and keys of every other map.
 
 const MAX: u64 = 40
 
-pub struct Hit { layer: u64, icon: str, label: str, sub: str, p: tnl.maps.P3, kind: str = "", mark: Option<tnl.qmap.Mark> = .None, n: u64 = 1 }
+pub struct Hit { layer: u64, icon: str, label: str, sub: str, p: tnl.maps.P3, kind: str = "", mark: Option<tnl.qmap.Mark> = .None, n: u64 = 1, map: str = "", alt: str = "" } // map: another one than shown; alt: more words to find it by
 
 priv fn entries(a: tnl.app.App) -> Vec<Hit> {
     let out: Vec<Hit> = []
@@ -14,9 +14,10 @@ priv fn entries(a: tnl.app.App) -> Vec<Hit> {
         out.push(Hit { layer: tnl.app.L_EXTRACTS, icon: "extract", label: e.name.clone(), sub: match e.faction { "pmc" => tnl.tx.t(a, "PMC extract"), "scav" => tnl.tx.t(a, "Scav extract"), _ => tnl.tx.t(a, "Shared extract") }, p: e.pos })
     }
     for t in a.data.transits { out.push(Hit { layer: tnl.app.L_TRANSITS, icon: "transit", label: t.name.clone(), sub: tnl.tx.t(a, "Transit"), p: t.pos }) }
-    for l in a.data.locks {
-        let name = if a.game.items.get_view_str(l.key) is .Some(it) { it.name.clone() } else { tnl.tx.t(a, "Unknown key") }
-        out.push(Hit { layer: tnl.app.L_LOCKS, icon: "key", label: name, sub: "${tnl.tx.t(a, "Lock")} · ${tnl.tx.t(a, tnl.maps.title_case(l.kind))}", p: l.pos })
+    locks(a, mut out, a.data.locks, "")
+    for m in a.maps {
+        if m.0 == a.key { continue }
+        if tnl.maps.find(a.game.world, m.0) is .Some(d) { locks(a, mut out, d.locks, m.0) }
     }
     for c in a.data.containers { out.push(Hit { layer: tnl.app.L_CONTAINERS, icon: "container", label: c.name.clone(), sub: tnl.tx.t(a, "Container"), p: c.pos, kind: c.kind.clone() }) }
     for s in a.data.spawns { out.push(Hit { layer: tnl.app.L_SPAWNS, icon: "spawn", label: "${tnl.app.spawn_side(s)} spawn", sub: tnl.tx.t(a, "Player spawn"), p: s.pos }) }
@@ -33,6 +34,15 @@ priv fn entries(a: tnl.app.App) -> Vec<Hit> {
         }
     }
     out
+}
+
+priv fn locks(a: tnl.app.App, mut out: Vec<Hit>, list: Vec<tnl.maps.Lock>, map: str) {
+    for l in list {
+        let label = tnl.tx.t(a, "Unknown key")
+        let alt = ""
+        if a.game.items.get_view_str(l.key) is .Some(it) { label = it.name.clone(); alt = "${it.short} ${it.en}" } else if map != "" { continue }
+        out.push(Hit { layer: tnl.app.L_LOCKS, icon: "key", label, sub: "${tnl.tx.t(a, "Lock")} · ${tnl.tx.t(a, tnl.maps.title_case(l.kind))}", p: l.pos, map: map.clone(), alt })
+    }
 }
 
 // 0 starts with the text, 2 has it, 4 has all the words; containers after the rest. .None = no match.
@@ -54,16 +64,16 @@ pub fn run(mut a: tnl.app.App) {
     let all = entries(a)
     let order: Vec<(u64, str, u64)> = []
     for i in 0..all.len() {
-        if score(all[i].label, all[i].sub, q, all[i].kind != "") is .Some(s) { order.push((s, all[i].label.clone(), i)) }
+        if score(all[i].label, "${all[i].sub} ${all[i].alt}", q, all[i].kind != "") is .Some(s) { order.push((s + if all[i].map == "" { 0 } else { 10 }, all[i].label.clone(), i)) }
     }
     order.sort_by { x, y => if x.0 != y.0 { x.0.cmp(y.0) } else if x.1 != y.1 { x.1.cmp(y.1) } else { x.2.cmp(y.2) } }
     // one row for equal results: the nearest to the player, else to the middle of the view
     let seen: Map<str, u64> = Map.new()
     for (_, _, i) in order {
-        let k = "${all[i].layer}|${all[i].label}|${all[i].sub}"
+        let k = "${all[i].layer}|${all[i].label}|${all[i].sub}|${all[i].map}"
         if seen.lookup(k) is .Some(at) {
             let n = a.hits[at].n + 1
-            if away(a, all[i].p) < away(a, a.hits[at].p) { a.hits[at] = all[i].clone() }
+            if all[i].map == "" && away(a, all[i].p) < away(a, a.hits[at].p) { a.hits[at] = all[i].clone() }
             a.hits[at].n = n
         } else if a.hits.len() < MAX {
             seen.insert(k, a.hits.len())
@@ -84,9 +94,10 @@ pub fn step(mut a: tnl.app.App, down: bool) {
     a.hit = if down { (a.hit + 1) % n } else { (a.hit + n - 1) % n }
 }
 
-pub fn pick(mut a: tnl.app.App, i: u64) {
+pub fn pick(mut a: tnl.app.App, i: u64) needs { std.sys.Fs } {
     if i >= a.hits.len() { return }
     let h = a.hits[i].clone()
+    if h.map != "" { tnl.app.switch_map(mut a, h.map) }
     a.find_open = false
     a.focus = "none"
     a.follow = false
@@ -105,6 +116,24 @@ pub fn pick(mut a: tnl.app.App, i: u64) {
     if h.mark is .Some(m) { a.popup = .Some(tnl.qmap.popup(a, m)); return }
     let (sx, sy) = tnl.app.spx(a, h.p.x, h.p.z)
     a.popup = tnl.app.pick_in(a, h.layer, sx, sy)
+}
+
+priv fn door(k: str) -> tnl.maps.Lock { tnl.maps.Lock { kind: "door", key: k.clone(), power: false, pos: tnl.maps.P3 {} } }
+
+test "a key of another map is found, after this map's" {
+    let a = tnl.app.App {}
+    a.key = "customs"
+    a.maps = [("customs", "Customs"), ("woods", "Woods")]
+    a.game.items.insert("k1", tnl.items.Item { id: "k1", name: "Chave do quarto 114", short: "Dorm 114", en: "Dorm room 114 key" })
+    a.game.items.insert("k2", tnl.items.Item { id: "k2", name: "Chave do quarto ZB-014", short: "ZB-014", en: "ZB-014 key" })
+    a.data.locks = [door("k1")]
+    a.game.world.maps = [tnl.maps.MapData { key: "customs", locks: [door("k1")] }, tnl.maps.MapData { key: "woods", locks: [door("k2"), door("k2")] }]
+    a.find = "chave quarto"
+    run(mut a)
+    assert a.hits.len() == 2 && a.hits[0].map == "" && a.hits[1].map == "woods" && a.hits[1].n == 2
+    a.find = "zb-014 key" // the English name
+    run(mut a)
+    assert a.hits.len() == 1 && a.hits[0].map == "woods"
 }
 
 test "search order" {
