@@ -1,0 +1,108 @@
+namespace tnl.icons
+
+// The web version's glyphs (24x24, stroke = the marker color, drawn for this project) and its marker
+// badges, rasterized once into RGBA images.
+
+pub fn glyph(kind: str) -> str {
+    match kind {
+        "extract" => "<path d=\"M4 4h9v16H4z\"/><path d=\"M13 12h7M17 8l3 4-3 4\"/>",
+        "transit" => "<path d=\"M4 8h13l-3-3M20 16H7l3 3\"/>",
+        "spawn" => "<circle cx=\"12\" cy=\"12\" r=\"7\"/><circle cx=\"12\" cy=\"12\" r=\"2\" fill=\"currentColor\"/>",
+        "boss" => "<path d=\"M5 11a7 7 0 1 1 14 0v3l-2 2v3H7v-3l-2-2z\"/><circle cx=\"9.3\" cy=\"11.5\" r=\"1.6\" fill=\"currentColor\"/><circle cx=\"14.7\" cy=\"11.5\" r=\"1.6\" fill=\"currentColor\"/>",
+        "hazard" => "<path d=\"M12 3 2 20h20z\"/><path d=\"M12 10v4M12 17.5v.5\"/>",
+        "key" => "<circle cx=\"8\" cy=\"15\" r=\"4\"/><path d=\"M11 12l8-8M16 7l2 2M14 9l2 2\"/>",
+        "container" => "<path d=\"M3 8h18v11H3z\"/><path d=\"M3 8l2-4h14l2 4M10 12h4\"/>",
+        "loot" => "<path d=\"M6 8h12l-1 12H7z\"/><path d=\"M9 8a3 3 0 0 1 6 0\"/>",
+        "weapon" => "<circle cx=\"12\" cy=\"12\" r=\"7\"/><path d=\"M12 2v5M12 17v5M2 12h5M17 12h5\"/>",
+        "switch" => "<path d=\"M12 3v8\"/><path d=\"M6.5 6.5a8 8 0 1 0 11 0\"/>",
+        "quest" => "<path d=\"M12 2 21 12 12 22 3 12z\"/><path d=\"M12 8v5M12 16v.5\"/>",
+        "route" => "<circle cx=\"5\" cy=\"19\" r=\"2\"/><path d=\"M7 17l2-2M11 13l2-2M15 9l2-2\"/><path d=\"M14 5h5v5\"/>",
+        "label" => "<path d=\"M4 6h16M4 12h10M4 18h13\"/>",
+        "pin" => "<path d=\"M12 21s-7-6.3-7-12a7 7 0 0 1 14 0c0 5.7-7 12-7 12z\"/><circle cx=\"12\" cy=\"9\" r=\"2.4\"/>",
+        "layers" => "<path d=\"M12 3 2 8l10 5 10-5z\"/><path d=\"M2 13l10 5 10-5\"/>",
+        "quests" => "<path d=\"M6 3h9l4 4v14H6z\"/><path d=\"M9 11h7M9 15h7M9 7h4\"/>",
+        "settings" => "<circle cx=\"12\" cy=\"12\" r=\"3\"/><path d=\"M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1 7 17M17 7l2.1-2.1\"/>",
+        "search" => "<circle cx=\"11\" cy=\"11\" r=\"6.5\"/><path d=\"M16 16l5 5\"/>",
+        "follow" => "<circle cx=\"12\" cy=\"12\" r=\"3\"/><path d=\"M12 2v4M12 18v4M2 12h4M18 12h4\"/>",
+        "trail" => "<path d=\"M4 19c4 0 3-6 7-6s3-6 9-8\"/><circle cx=\"4\" cy=\"19\" r=\"1.5\" fill=\"currentColor\"/>",
+        "clear" => "<path d=\"M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13\"/>",
+        "close" => "<path d=\"M6 6l12 12M18 6 6 18\"/>",
+        "check" => "<path d=\"M5 12l5 5 9-10\"/>",
+        "floor" => "<path d=\"M4 20h16M4 14h16M4 8h16M8 4h8\"/>",
+        "btr" => "<path d=\"M3 15h18v3H3z\"/><path d=\"M5 15l2-5h9l3 5M12 10V7h6\"/><circle cx=\"7\" cy=\"19\" r=\"1\" fill=\"currentColor\"/><circle cx=\"17\" cy=\"19\" r=\"1\" fill=\"currentColor\"/>",
+        "artillery" => "<circle cx=\"12\" cy=\"12\" r=\"3\"/><path d=\"M12 3v3M12 18v3M3 12h3M18 12h3M6 6l2 2M16 16l2 2M6 18l2-2M16 8l2-2\"/>",
+        "brief" => "<path d=\"M5 3h14v18H5z\"/><path d=\"M8 8h8M8 12h8M8 16h5\"/>",
+        "sound" => "<path d=\"M4 9h4l5-4v14l-5-4H4z\"/><path d=\"M16.5 8.5a5 5 0 0 1 0 7M19 6a8.5 8.5 0 0 1 0 12\"/>",
+        "group" => "<circle cx=\"9\" cy=\"8\" r=\"3\"/><path d=\"M3 20c0-3.3 2.7-6 6-6s6 2.7 6 6\"/><circle cx=\"17\" cy=\"9\" r=\"2.4\"/><path d=\"M16 14c2.8 0 5 2.2 5 5\"/>",
+        "clock" => "<circle cx=\"12\" cy=\"12\" r=\"8.5\"/><path d=\"M12 7v5l3 2\"/>",
+        _ => "",
+    }
+}
+
+priv fn glyph_at(kind: str, color: str, x: f64, y: f64, size: f64) -> str {
+    let body = glyph(kind).replace("currentColor", color)
+    "<g transform=\"translate($x $y) scale(${size / 24.0})\" fill=\"none\" stroke=\"$color\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\">$body</g>"
+}
+
+// An icon alone, the size of the box (buttons, panel headers).
+pub fn plain_svg(kind: str, color: str) -> str {
+    "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\">${glyph_at(kind, color, 0.0, 0.0, 24.0)}</svg>"
+}
+
+// Badge shapes of the web version's markers (.mk-badge and its variants), in CSS pixels.
+// The canvas is `full` px; the badge is centered in it.
+pub struct Badge { full: f64, size: f64, pad: f64, radius: f64, border: f64, fill: str, ink: str, ring: bool, dashed: bool }
+
+pub fn badge_of(kind: str, color: str) -> Badge {
+    match kind {
+        "extract" => Badge { full: 34.0, size: 30.0, pad: 5.0, radius: 7.0, border: 2.0, fill: color.clone(), ink: "#0d0f0c", ring: true, dashed: false },
+        "transit" => Badge { full: 32.0, size: 28.0, pad: 5.0, radius: 7.0, border: 2.0, fill: color.clone(), ink: "#0d0f0c", ring: true, dashed: false },
+        "boss" => Badge { full: 26.0, size: 22.0, pad: 3.0, radius: 11.0, border: 1.5, fill: "rgba(13,15,12,0.9)", ink: color.clone(), ring: false, dashed: false },
+        "key" | "weapon" | "switch" => Badge { full: 23.0, size: 19.0, pad: 2.5, radius: 5.0, border: 1.5, fill: "rgba(13,15,12,0.9)", ink: color.clone(), ring: false, dashed: false },
+        "quest" => Badge { full: 26.0, size: 22.0, pad: 3.0, radius: 11.0, border: 1.5, fill: "rgba(40,28,6,0.92)", ink: color.clone(), ring: false, dashed: false },
+        "quest-item" => Badge { full: 26.0, size: 22.0, pad: 3.0, radius: 11.0, border: 1.5, fill: "rgba(40,28,6,0.92)", ink: color.clone(), ring: false, dashed: true },
+        _ => Badge { full: 26.0, size: 22.0, pad: 3.0, radius: 5.0, border: 1.5, fill: "rgba(13,15,12,0.9)", ink: color.clone(), ring: false, dashed: false },
+    }
+}
+
+pub fn badge_svg(kind: str, color: str) -> str {
+    let b = badge_of(kind, color)
+    let g = if kind == "quest-item" { "quest" } else { kind }
+    let o = (b.full - b.size) / 2.0
+    let h = b.border / 2.0
+    let inner = b.size - b.border
+    let shadow = "<rect x=\"${o}\" y=\"${o + 1.0}\" width=\"${b.size}\" height=\"${b.size}\" rx=\"${b.radius}\" fill=\"rgba(0,0,0,0.45)\"/>"
+    let ring = if b.ring { "<rect x=\"${o - 0.75}\" y=\"${o - 0.75}\" width=\"${b.size + 1.5}\" height=\"${b.size + 1.5}\" rx=\"${b.radius + 0.75}\" fill=\"none\" stroke=\"$color\" stroke-width=\"1.5\"/>" } else { "" }
+    let border_ink = if b.ring { "#0d0f0c" } else { color.clone() }
+    let dash = if b.dashed { " stroke-dasharray=\"3 2\"" } else { "" }
+    let body = "<rect x=\"${o + h}\" y=\"${o + h}\" width=\"$inner\" height=\"$inner\" rx=\"${b.radius - h}\" fill=\"${b.fill}\" stroke=\"$border_ink\" stroke-width=\"${b.border}\"$dash/>"
+    let gs = b.size - 2.0 * (b.pad + b.border)
+    "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 ${b.full} ${b.full}\">$shadow$ring$body${glyph_at(g, b.ink, o + b.border + b.pad, o + b.border + b.pad, gs)}</svg>"
+}
+
+// The player / squad arrow (points up at 0 deg), 32x32.
+// The arrow turned to a heading (degrees): the UI cannot rotate images.
+pub fn arrow_at(color: str, deg: f64) -> str {
+    arrow_svg(color).clone().replace("<path", "<path transform=\"rotate($deg 16 16)\"")
+}
+
+pub fn arrow_svg(color: str) -> str {
+    "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 32 32\"><path d=\"M16 2 26 27 16 21 6 27z\" fill=\"$color\" stroke=\"#0d0f0c\" stroke-width=\"2\" stroke-linejoin=\"round\"/></svg>"
+}
+
+// A dot of the player without a heading: filled, with a dark ring.
+pub fn dot_svg(color: str) -> str {
+    "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 32 32\"><circle cx=\"16\" cy=\"16\" r=\"6.5\" fill=\"$color\" stroke=\"#0d0f0c\" stroke-width=\"3\"/></svg>"
+}
+
+// The pin glyph, filled at 35%.
+pub fn pin_svg(color: str) -> str {
+    "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\"><path d=\"M12 21s-7-6.3-7-12a7 7 0 0 1 14 0c0 5.7-7 12-7 12z\" fill=\"$color\" fill-opacity=\"0.35\" stroke=\"$color\" stroke-width=\"2\" stroke-linejoin=\"round\"/><circle cx=\"12\" cy=\"9\" r=\"2.4\" fill=\"none\" stroke=\"$color\" stroke-width=\"2\"/></svg>"
+}
+
+// RGBA pixels of an SVG at px x px (transparent background).
+pub fn raster(src: str, px: u64) -> Vec<u8> {
+    let bytes = std.bytes.of_str(src)
+    let s = svg.render(bytes.view_of(), px, px) catch { _ => return Vec.filled(px * px * 4, 0u8) }
+    s.pixels
+}

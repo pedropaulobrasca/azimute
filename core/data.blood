@@ -1,0 +1,150 @@
+namespace tnl.data
+
+// tarkov.dev data: downloaded into cache/json/<mode>/, refreshed every 6 hours, stale copy when offline.
+
+pub const DATA_URL: str = "https://json.tarkov.dev/"
+pub const META_URL: str = "https://raw.githubusercontent.com/the-hideout/tarkov-dev/main/src/data/maps.json"
+pub const MAX_AGE_NS: i64 = 21600000000000 // 6 h
+
+pub struct Game {
+    mode: str = "regular"
+    lang: str = "en"
+    world: tnl.maps.World = tnl.maps.World {}
+    metas: Vec<tnl.meta.Meta> = []
+    items: Map<str, tnl.items.Item> = Map.new()
+    tasks: tnl.tasks.Tasks = tnl.tasks.Tasks {}
+    look: tnl.logs.Lookup = tnl.logs.Lookup {}
+    errors: Vec<str> = []
+}
+
+pub fn age_ns(path: str) -> i64 needs { std.sys.Fs, std.sys.Clock } {
+    let st = std.sys.Fs.stat(path) catch { _ => return std.i64.MAX }
+    std.time.wall_ns() - st.modified.ns
+}
+
+// GET a URL into a file (written whole, then renamed). True on success.
+pub fn download(url: str, path: str) -> bool needs { http.Client, std.sys.Fs } {
+    let req = http.ClientRequest.get(url).with_max_response_bytes(200000000)
+    let r = http.Client.execute(req) catch { _ => return false }
+    if r.status != 200 { return false }
+    let dir = std.path.parent(path) catch { _ => "." }
+    std.sys.Fs.make_dir_all(dir) catch { _ => {} }
+    let tmp = "$path.part"
+    std.sys.Fs.write(tmp, r.body) catch { _ => return false }
+    std.sys.Fs.remove(path) catch { _ => {} }
+    std.sys.Fs.rename(tmp, path) catch { _ => return false }
+    true
+}
+
+// A cached file, fetched when missing or older than 6 h (the stale copy stays when the fetch fails).
+pub fn cached(url: str, path: str) -> Vec<u8> needs { http.Client, std.sys.Fs, std.sys.Clock } {
+    if age_ns(path) >= MAX_AGE_NS { download(url, path) }
+    std.sys.Fs.read(path) catch { _ => [] }
+}
+
+priv fn json_file(mode: str, name: str) -> Vec<u8> needs { http.Client, std.sys.Fs, std.sys.Clock } {
+    cached("$DATA_URL$mode/$name", "cache/json/$mode/$name.json")
+}
+
+// The translation dictionary of a data file: English, with the chosen language on top.
+priv fn dict(mode: str, name: str, lang: str) -> Map<str, str> needs { http.Client, std.sys.Fs, std.sys.Clock } {
+    let d: Map<str, str> = Map.new()
+    let en = json_file(mode, "${name}_en")
+    tnl.j.dict_bytes(en.view_of(), true, mut d)
+    if lang != "en" {
+        let l = json_file(mode, "${name}_$lang")
+        tnl.j.dict_bytes(l.view_of(), true, mut d)
+    }
+    d
+}
+
+// Our own names for map texts tarkov.dev does not translate (data/i18n/<lang>.json, names.<lang>.json on top).
+priv fn local_names(lang: str) -> Map<str, str> needs { std.sys.Fs } {
+    let d: Map<str, str> = Map.new()
+    if lang == "en" { return d }
+    for f in ["data/i18n/$lang.json", "names.$lang.json"] {
+        let raw = std.sys.Fs.read(f) catch { _ => continue }
+        tnl.j.dict_bytes(raw.view_of(), false, mut d)
+    }
+    d
+}
+
+pub fn load_meta() -> Vec<tnl.meta.Meta> needs { http.Client, std.sys.Fs, std.sys.Clock } {
+    let path = "cache/maps-meta.json"
+    if age_ns(path) >= MAX_AGE_NS {
+        // keep the download only when it parses into enough maps (the upstream format can change)
+        let tmp = "cache/maps-meta.new.json"
+        if download(META_URL, tmp) {
+            let raw = std.sys.Fs.read(tmp) catch { _ => [] }
+            if tnl.meta.parse(raw.view_of()).len() >= 10 {
+                std.sys.Fs.remove(path) catch { _ => {} }
+                std.sys.Fs.rename(tmp, path) catch { _ => {} }
+            }
+        }
+    }
+    let raw = std.sys.Fs.read(path) catch { _ => [] }
+    let ms = tnl.meta.parse(raw.view_of())
+    if ms.len() >= 10 { return ms }
+    let fb = std.sys.Fs.read("data/maps-meta.json") catch { _ => [] }
+    tnl.meta.parse(fb.view_of())
+}
+
+pub fn load(mode: str, lang0: str) -> Game needs { http.Client, std.sys.Fs, std.sys.Clock } {
+    let lang = if lang0.len() == 2 { lang0.clone() } else { "en" }
+    let g = Game { mode: mode.clone(), lang: lang.clone() }
+    let tdict = dict(mode, "traders", "en")
+    let traders = tnl.tasks.parse_traders(json_file(mode, "traders").view_of(), tdict)
+    let tnames: Map<str, str> = Map.new()
+    traders.for_each { k, t => tnames.insert(k.clone(), t.name.clone()) }
+
+    let mdict = dict(mode, "maps", lang)
+    g.world = tnl.maps.parse(json_file(mode, "maps").view_of(), mdict, local_names(lang))
+    if g.world.maps.is_empty() { g.errors.push("maps") }
+    for m in g.world.maps {
+        if m.raid_min > 0 { g.look.raid_minutes.insert(m.key.clone(), m.raid_min) }
+        g.look.by_name_id.insert(m.name_id.lower(), m.key.clone())
+        if m.scene != "" { g.look.by_scene.insert(m.scene.lower(), m.key.clone()) }
+    }
+    let idict = dict(mode, "items", lang)
+    let ien = if lang == "en" { Map.new() } else { dict(mode, "items", "en") }
+    g.items = tnl.items.parse(json_file(mode, "items").view_of(), idict, ien, lang != "en", tnames)
+    if g.items.len() == 0 { g.errors.push("items") }
+    g.tasks = tnl.tasks.parse(json_file(mode, "tasks").view_of(), dict(mode, "tasks", lang), traders)
+    if g.tasks.tasks.is_empty() { g.errors.push("tasks") }
+    g.metas = load_meta()
+    if g.metas.is_empty() { g.errors.push("meta") }
+    g
+}
+
+// Goons sightings of the last hours, straight from the tarkov.dev API. (false, []) when it does not answer.
+pub fn goons(mode: str) -> (bool, Vec<tnl.maps.Goons>) needs { http.Client } {
+    let m = if mode == "pve" { "pve" } else { "regular" }
+    let body = "{\"query\":\"{ goonReports(gameMode: $m, limit: 10) { map { normalizedName name } timestamp } }\"}"
+    let req = http.ClientRequest.post("https://api.tarkov.dev/graphql").with_json_body(body).with_max_response_bytes(1000000)
+    let r = http.Client.execute(req) catch { _ => return (false, []) }
+    if r.status != 200 { return (false, []) }
+    parse_goons(r.body.view_of())
+}
+
+pub fn parse_goons(text: [u8]) -> (bool, Vec<tnl.maps.Goons>) {
+    let out: Vec<tnl.maps.Goons> = []
+    let doc = std.json.Doc.parse_bytes(text) catch { _ => return (false, out) }
+    let root = doc.root()
+    let .Some(d) = root.get("data") else { return (false, out) }
+    tnl.j.each(d, "goonReports") { g =>
+        let .Some(m) = g.get("map") else { return }
+        let ts = std.num.parse_u64(tnl.j.s(g, "timestamp")) ?? tnl.j.u(g, "timestamp", 0)
+        if ts > 0 && tnl.j.s(m, "normalizedName") != "" { out.push(tnl.maps.Goons { map: tnl.j.s(m, "normalizedName"), name: tnl.j.s(m, "name"), ts }) }
+    }
+    (true, out)
+}
+
+test "goon reports" {
+    let (ok, l) = parse_goons(std.bytes.of_str("{\"data\":{\"goonReports\":[{\"map\":{\"normalizedName\":\"customs\",\"name\":\"Customs\"},\"timestamp\":\"1700000000000\"},{\"map\":null,\"timestamp\":\"5\"}]}}").view_of())
+    assert ok && l.len() == 1 && l[0].map == "customs" && l[0].ts == 1700000000000
+}
+
+pub fn meta_of(g: Game, key: str) -> Option<view tnl.meta.Meta> {
+    for i in 0..g.metas.len() { if g.metas[i].key == key { return g.metas.get_view(i) } }
+    .None
+}

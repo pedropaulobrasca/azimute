@@ -1,0 +1,21 @@
+Package {
+    name: "tnl"
+    version: "2.0.0"
+    entry: "tnl.main"
+    deps: [
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "svg", source: .Blood }
+        Dep { name: "image", source: .Blood }
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.app", source: .Blood, allow_ffi: true }
+    ]
+    ffi: .Some { value: Ffi {
+        symbols: ["PlaySoundA"]
+        windows: Link { libs: ["winmm"] }
+    } }
+    grants: [
+        Grant { via: ["http", "schedule"], caps: [.Clock] }
+        Grant { via: ["http", "tls"], caps: [.Fs] }
+        Grant { via: ["http", "tls.io"], caps: [.Fs, .Net] }
+    ]
+}

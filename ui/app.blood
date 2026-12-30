@@ -1,0 +1,922 @@
+namespace tnl.app
+
+// The app's state and what the user does with it. Drawing is in tnl.draw, the window loop in main.blood.
+
+pub const STALE_MS: u64 = 60000
+pub const OLD_MS: u64 = 300000
+
+// Layers, in the web version's order (LAYER_DEFS), with its defaults.
+pub const L_EXTRACTS: u64 = 0
+pub const L_TRANSITS: u64 = 1
+pub const L_SPAWNS: u64 = 2
+pub const L_BOSSES: u64 = 3
+pub const L_HAZARDS: u64 = 4
+pub const L_ARTILLERY: u64 = 5
+pub const L_BTR: u64 = 6
+pub const L_LOCKS: u64 = 7
+pub const L_CONTAINERS: u64 = 8
+pub const L_LOOSE: u64 = 9
+pub const L_WEAPONS: u64 = 10
+pub const L_SWITCHES: u64 = 11
+pub const L_QUESTS: u64 = 12
+pub const L_ROUTE: u64 = 13
+pub const L_EXLINE: u64 = 14
+pub const L_SPAWNLINES: u64 = 15
+pub const L_LABELS: u64 = 16
+pub const LAYERS: u64 = 17
+
+pub fn layer_name(i: u64) -> str {
+    match i {
+        0 => "Extracts", 1 => "Transits", 2 => "Player spawns", 3 => "Bosses", 4 => "Hazards",
+        5 => "Artillery zones", 6 => "BTR stops", 7 => "Locks & keys", 8 => "Loot containers", 9 => "Loose loot",
+        10 => "Stationary weapons", 11 => "Switches", 12 => "Quest objectives", 13 => "Quest route (active quests, then extract)",
+        14 => "Line to nearest extract", 15 => "Spawn lines (first 5 min)", 16 => "Place names", _ => "?",
+    }
+}
+
+pub fn layer_icon(i: u64) -> str {
+    match i {
+        0 => "extract", 1 => "transit", 2 => "spawn", 3 => "boss", 4 => "hazard", 5 => "artillery", 6 => "btr",
+        7 => "key", 8 => "container", 9 => "loot", 10 => "weapon", 11 => "switch", 12 => "quest", 13 => "route",
+        14 => "route", 15 => "spawn", _ => "label",
+    }
+}
+
+pub fn layer_color(i: u64) -> str {
+    match i {
+        0 => "#73c24c", 1 => "#a873ea", 2 => "#8fbf5a", 3 => "#e45d50", 4 => "#e04a3c", 5 => "#e0903c", 6 => "#9fb36a",
+        7 => "#dcc57d", 8 => "#c9a15a", 9 => "#b7c4c9", 10 => "#d4834a", 11 => "#5ec7b8", 12 => "#e8ac3c", 13 => "#e8ac3c",
+        14 => "#73c24c", 15 => "#d9534a", _ => "#858a74",
+    }
+}
+
+pub fn layer_default(i: u64) -> bool { !(i == L_SPAWNS || i == L_ARTILLERY || (i >= L_LOCKS && i <= L_SWITCHES)) }
+
+pub fn faction_color(f: str) -> str { match f { "pmc" => "#73c24c", "scav" => "#e3c443", _ => "#4f9be0" } }
+
+@derive(Eq) pub enum Msg {
+    Layer { i: u64 }
+    PickMap { i: u64 }
+    PickFloor { i: i64 } // -2 = auto
+    Menu { m: u64 } // 0 none, 1 map list, 2 floor list
+    Panel { t: u64 } // toggles: 0 closed, 1 layers, 2 quests, 5 settings
+    Tab { t: u64 }
+    Follow
+    Trail
+    ClearTrail
+    Brief
+    NearestExtract
+    ZoomIn
+    ZoomOut
+    Wheel { x: f32, y: f32, dy: f32 }
+    Down { x: f32, y: f32, right: bool }
+    Drag { x: f32, y: f32 }
+    Up { x: f32, y: f32 }
+    ClosePopup
+    Faction { scav: bool }
+    QuestFilter { s: str }
+    QuestToggle { t: u64 } // follow or drop a quest (index in tasks)
+    ObjectiveDone { t: u64, o: u64 }
+    QuestLocate { t: u64, o: u64 }
+    QuestGuide { t: u64 }
+    Open { url: str } // in the browser
+    KindToggle { i: u64 } // container type filter
+    KindsAll { on: bool }
+    KindsOpen
+    Find { s: str }
+    FindStep { down: bool }
+    FindPick { i: u64 }
+    FindFocus
+    Escape
+    PinLabel { s: str }
+    PinColor { i: u64 }
+    PinAdd
+    PinFocus
+    PinDelete { id: str }
+    AutoSync
+    Sounds
+    SetName { s: str }
+    SetShots { s: str }
+    SetLogs { s: str }
+    SetLang { lang: str }
+    SetDelete
+    SetSave
+}
+
+// An image waiting to go to the GPU; w = 0 frees the slot.
+pub struct Upload { slot: str, px: Vec<u8>, w: u64, h: u64 }
+
+pub struct Row { k: str, v: str }
+
+pub struct Popup { title: str, icon: str, color: str, wx: f64, wy: f64, rows: Vec<Row>, text: str = "", quest: Option<tnl.qmap.Mark> = .None, pin: str = "", note: str = "", list: Vec<Row> = [] }
+
+// A pin being placed (the dialog is open).
+pub struct NewPin { x: f64, y: Option<f64>, z: f64, label: str = "", color: u64 = 0 }
+
+pub const PIN_COLORS: [str; 6] = ["#d9c27a", "#e0663f", "#6fbf4a", "#4f9be0", "#c86be0", "#f2f2ea"]
+
+pub struct App {
+    cfg: tnl.config.Config = tnl.config.Config {}
+    game: tnl.data.Game = tnl.data.Game {}
+    live: tnl.live.Live = tnl.live.Live {}
+    watch: tnl.logs.Watch = tnl.logs.Watch {}
+    shots: tnl.host.Shots = tnl.host.Shots {}
+    tz_ms: i64 = 0
+    now: u64 = 0 // ms, updated by the loop
+    // maps in the picker: (key, name), by name
+    maps: Vec<(str, str)> = []
+    key: str = ""
+    meta: tnl.meta.Meta = tnl.meta.Meta {}
+    has_meta: bool = false
+    data: tnl.maps.MapData = tnl.maps.MapData {}
+    prep: tnl.svgmap.Prepared = tnl.svgmap.Prepared {}
+    has_svg: bool = false
+    svg_failed: bool = false
+    svg_now: Vec<u8> = [] // the SVG for the shown floor
+    floor: i64 = -1
+    floor_auto: bool = true
+    cam: tnl.cam.Cam = tnl.cam.Cam {}
+    // the SVG box in world pixels
+    sx0: f64 = 0.0
+    sy0: f64 = 0.0
+    sx1: f64 = 0.0
+    sy1: f64 = 0.0
+    // images
+    images: Map<str, ui.ImageId> = Map.new()
+    uploads: Vec<Upload> = []
+    base_ready: bool = false // there is an image of this map to show
+    base_dirty: bool = false // it needs a new one
+    base_zoom: i64 = 0 // tile level of the base image
+    view_cam: tnl.cam.Cam = tnl.cam.Cam {} // the camera the sharp image was rendered for
+    view_ready: bool = false
+    view_dirty: bool = false
+    tiles: tnl.tiles.Store = tnl.tiles.Store {}
+    tiles_ns: u64 = 0
+    tiles_new: bool = false // tiles arrived since the last picture
+    jobs: Vec<tnl.work.Job> = [] // for the background workers
+    // quests
+    q: tnl.quests.Store = tnl.quests.Store {}
+    q_ids: Vec<str> = []
+    q_tasks: Vec<u64> = [] // on this map
+    q_marks: Vec<tnl.qmap.Mark> = []
+    q_route: Vec<tnl.quests.Step> = []
+    q_exit: i64 = -1 // extract the route ends at
+    q_filter: str = ""
+    q_open: Set<str> = Set.new() // open guides
+    guides: Map<str, tnl.wiki.Guide> = Map.new()
+    asked: Set<str> = Set.new() // guides and pictures requested
+    pics: Map<str, (u64, u64)> = Map.new() // loaded pictures and their size
+    prefs_dirty: bool = false
+    changed_ns: u64 = 0 // when the camera or floor last changed
+    // layers and view options
+    layers: Vec<bool> = []
+    faction: str = "pmc"
+    follow: bool = false
+    show_trail: bool = true
+    brief: bool = false
+    panel: u64 = 1
+    menu: u64 = 0
+    drawer: bool = false // settings are open over the panel
+    draft: tnl.config.Config = tnl.config.Config {} // settings being edited
+    // loot
+    hidden: Set<str> = Set.new() // container types switched off
+    kinds: Vec<tnl.loot.Kind> = []
+    kinds_open: bool = false
+    loot_px: Map<str, tnl.work.Pixels> = Map.new()
+    loot_cam: tnl.cam.Cam = tnl.cam.Cam {}
+    loot_ready: bool = false
+    loot_dirty: bool = false
+    // search
+    find: str = ""
+    find_open: bool = false
+    hits: Vec<tnl.find.Hit> = []
+    hit: u64 = 0
+    focus: str = "" // field to focus after this event: search, pin, none
+    new_pin: Option<NewPin> = .None
+    // raid brief, alerts
+    brief_closed: str = "" // raid the user closed the brief for
+    goons_ts: u64 = 0 // when the sightings were asked for
+    warned: u64 = 0 // raid (its start) the 5 minute alert was given for
+    auto_sync: bool = true
+    sounds: bool = false
+    loaded_ts: u64 = 0 // when the game data was loaded
+    // pointer
+    down: bool = false
+    moved: f32 = 0.0
+    lx: f32 = 0.0
+    ly: f32 = 0.0
+    popup: Option<Popup> = .None
+    toast: str = ""
+    toast_until: u64 = 0
+    status: str = ""
+}
+
+// ---------------------------------------------------------------- setup
+
+pub fn init(mut a: App) needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Env } {
+    a.cfg = tnl.host.load_config()
+    a.live = tnl.host.load_state()
+    a.tz_ms = tnl.host.tz_offset_ms()
+    a.now = tnl.host.now_ms()
+    let pr = tnl.prefs.load()
+    for i in 0..LAYERS { a.layers.push(if pr.layers.len() == LAYERS { pr.layers[i] } else { layer_default(i) }) }
+    a.faction = if pr.faction == "scav" { "scav" } else { "pmc" }
+    a.follow = pr.follow
+    a.show_trail = pr.trail
+    a.panel = std.num.min(pr.panel, 2)
+    for k in pr.hidden_containers { let _ = a.hidden.insert(k.clone()) }
+    a.kinds_open = pr.types_open
+    a.auto_sync = pr.auto_sync
+    a.sounds = pr.sounds
+    a.q = pr.quests.clone()
+    a.game = tnl.data.load(a.live.game_mode, a.cfg.language)
+    a.loaded_ts = a.now
+    name_maps(mut a)
+    start_watch(mut a)
+    let start = if a.live.map != "" { a.live.map.clone() } else if a.maps.len() > 0 { a.maps[0].0.clone() } else { "" }
+    if start != "" { switch_map(mut a, start) }
+}
+
+// Map picker: maps with calibration, by name.
+priv fn name_maps(mut a: App) {
+    let list: Vec<(str, str)> = []
+    for m in a.game.metas {
+        let name = if tnl.maps.find(a.game.world, m.key) is .Some(d) { d.name.clone() } else { tnl.maps.title_case(m.key) }
+        list.push((m.key.clone(), name))
+    }
+    list.sort_by { x, y => x.1.cmp(y.1) }
+    a.maps = list
+}
+
+// Watches the folders of the settings from now on.
+priv fn start_watch(mut a: App) needs { std.sys.Fs, std.sys.Env } {
+    a.watch = tnl.logs.Watch { base: tnl.host.logs_dir(a.cfg), player_name: a.cfg.player_name.clone() }
+    a.shots = tnl.host.Shots { dir: tnl.host.screenshots_dir(a.cfg) }
+    tnl.logs.scan_profiles(mut a.watch)
+    let _ = tnl.logs.scan_quests(a.watch, mut a.live, a.tz_ms)
+    tnl.logs.poll(mut a.watch, mut a.live, a.game.look, a.tz_ms)
+    a.live.events.clear()
+    if a.live.game_mode != a.game.mode { load_again(mut a) }
+    if a.auto_sync { tnl.qmap.sync(mut a) }
+}
+
+priv fn load_again(mut a: App) {
+    a.loaded_ts = a.now
+    a.jobs.push(tnl.work.Job.Load { mode: a.live.game_mode.clone(), lang: a.cfg.language.clone() })
+}
+
+// Fresh game data arrived: names, markers and quests of the shown map from it. The view stays.
+priv fn new_game(mut a: App, move g: tnl.data.Game) {
+    if g.world.maps.is_empty() || g.tasks.tasks.is_empty() { show_toast(mut a, "Could not load the game data (no connection?)"); return }
+    a.game = g
+    name_maps(mut a)
+    a.data = tnl.maps.MapData {}
+    if tnl.maps.find(a.game.world, a.key) is .Some(d) { a.data = d.to_owned() }
+    a.popup = .None
+    a.hits = []
+    a.find_open = false
+    if a.auto_sync { tnl.qmap.sync(mut a) }
+    tnl.qmap.rebuild(mut a)
+    tnl.loot.rebuild(mut a)
+}
+
+// ---------------------------------------------------------------- map
+
+pub fn switch_map(mut a: App, key: str) needs { std.sys.Fs } {
+    let .Some(m) = tnl.data.meta_of(a.game, key) else { return }
+    a.meta = m.to_owned()
+    a.has_meta = true
+    a.key = key.clone()
+    a.data = tnl.maps.MapData {}
+    if tnl.maps.find(a.game.world, key) is .Some(d) { a.data = d.to_owned() }
+    a.floor = -1
+    a.floor_auto = true
+    a.popup = .None
+    a.menu = 0
+    a.new_pin = .None
+    a.hits = []
+    a.find_open = false
+    // view box: the SVG's box, else the map bounds
+    let r = if a.meta.svg_bounds.x1 != 0.0 || a.meta.svg_bounds.x2 != 0.0 { a.meta.svg_bounds.clone() } else { a.meta.bounds.clone() }
+    let (p0, p1) = tnl.meta.pixel_box(a.meta, r)
+    a.sx0 = p0.x
+    a.sy0 = p0.y
+    a.sx1 = p1.x
+    a.sy1 = p1.y
+    let (b0, b1) = tnl.meta.pixel_box(a.meta, a.meta.bounds)
+    let pw = (b1.x - b0.x) * 0.25
+    let ph = (b1.y - b0.y) * 0.25
+    a.cam.bx0 = b0.x - pw
+    a.cam.by0 = b0.y - ph
+    a.cam.bx1 = b1.x + pw
+    a.cam.by1 = b1.y + ph
+    a.cam.min_z = a.meta.min_zoom
+    a.cam.max_z = std.num.max(7.0, a.meta.max_zoom)
+    tnl.cam.fit(mut a.cam, b0.x, b0.y, b1.x, b1.y)
+    a.has_svg = false
+    a.svg_failed = false
+    a.status = ""
+    if a.meta.svg_path != "" {
+        let raw = std.sys.Fs.read(tnl.work.asset_path(a.meta.svg_path)) catch { _ => [] }
+        if raw.len() > 0 {
+            a.prep = tnl.svgmap.prepare(raw.view_of())
+            a.has_svg = true
+        } else { a.jobs.push(tnl.work.Job.Svg { key: key.clone(), url: a.meta.svg_path.clone() }) }
+    }
+    a.tiles = tnl.tiles.Store {}
+    a.base_ready = false
+    a.view_ready = false
+    apply_floor(mut a)
+    tnl.qmap.rebuild(mut a)
+    a.loot_ready = false
+    tnl.loot.rebuild(mut a)
+    if a.live.player is .Some(p) { if tnl.live.normalize_map(p.map) == key { auto_floor(mut a) } }
+    if a.live.map != key { a.live.map = key.clone(); a.live.dirty = true }
+}
+
+priv fn apply_floor(mut a: App) {
+    a.base_dirty = true
+    a.view_dirty = true
+    a.loot_dirty = true
+    if !a.has_svg { return }
+    let sel = if a.floor >= 0 && a.floor.to_u64() < a.meta.floors.len() { a.meta.floors[a.floor.to_u64()].svg_layer.clone() } else { "" }
+    a.svg_now = tnl.svgmap.for_floor(a.prep, a.meta.svg_layer, sel, a.floor)
+}
+
+// The SVG of a map arrived from the background.
+pub fn svg_arrived(mut a: App, key: str, raw: Vec<u8>) {
+    if key != a.key || a.has_svg { return }
+    if raw.len() == 0 {
+        // no SVG: the tiles, when the map has them (tile_layers)
+        a.svg_failed = true
+        if a.meta.tile_path == "" { a.status = "Map image not available (no connection?)" }
+    } else {
+        a.prep = tnl.svgmap.prepare(raw.view_of())
+        a.has_svg = true
+    }
+    apply_floor(mut a)
+}
+
+// Tile pyramids to draw: the ground when the map has no SVG, and the shown floor's own.
+pub fn tile_layers(a: App) -> Vec<tnl.tiles.Layer> {
+    let out: Vec<tnl.tiles.Layer> = []
+    if a.meta.tile_path != "" && (a.meta.svg_path == "" || a.svg_failed) { out.push(tnl.tiles.Layer { template: a.meta.tile_path.clone(), opacity: if a.floor >= 0 { 0.25 } else { 1.0 } }) }
+    if a.floor >= 0 && a.floor.to_u64() < a.meta.floors.len() {
+        let p = a.meta.floors[a.floor.to_u64()].tile_path
+        if p != "" { out.push(tnl.tiles.Layer { template: p.clone(), opacity: 1.0 }) }
+    }
+    out
+}
+
+pub fn tile_bounds(a: App) -> tnl.tiles.Bounds {
+    let (p0, p1) = tnl.meta.pixel_box(a.meta, a.meta.bounds)
+    tnl.tiles.Bounds { x0: p0.x, y0: p0.y, x1: p1.x, y1: p1.y }
+}
+
+pub fn set_floor(mut a: App, f: i64) {
+    if f == a.floor { return }
+    a.floor = f
+    apply_floor(mut a)
+}
+
+// The floor the player is on, -1 = ground or not on this map.
+pub fn player_floor(a: App) -> i64 {
+    let .Some(p) = a.live.player else { return -1 }
+    if tnl.live.normalize_map(p.map) != a.key { return -1 }
+    tnl.meta.floor_of(a.meta, p.x, p.y, p.z)
+}
+
+// Auto floor: the floor the player is on.
+pub fn auto_floor(mut a: App) {
+    if !a.floor_auto { return }
+    let .Some(p) = a.live.player else { return }
+    if tnl.live.normalize_map(p.map) != a.key { return }
+    set_floor(mut a, tnl.meta.floor_of(a.meta, p.x, p.y, p.z))
+}
+
+// ---------------------------------------------------------------- what is on the map
+
+pub fn map_name(a: App, key: str) -> str {
+    for m in a.maps { if m.0 == key { return m.1.clone() } }
+    key.clone()
+}
+
+pub fn on_this_map(a: App) -> bool {
+    if a.live.player is .Some(p) { tnl.live.normalize_map(p.map) == a.key } else { false }
+}
+
+pub fn wpx(a: App, x: f64, z: f64) -> (f64, f64) {
+    let p = tnl.meta.project(a.meta, x, z)
+    (p.x, p.y)
+}
+
+pub fn spx(a: App, x: f64, z: f64) -> (f64, f64) {
+    let (wx, wy) = wpx(a, x, z)
+    tnl.cam.to_screen(a.cam, wx, wy)
+}
+
+// Shown at full strength: on the shown floor (positions without a height count as everywhere).
+pub fn on_floor(a: App, p: tnl.maps.P3) -> bool { tnl.meta.floor_of(a.meta, p.x, p.y, p.z) == a.floor }
+
+// Is a screen point inside an outline?
+pub fn inside(a: App, pts: Vec<tnl.maps.P3>, cx: f64, cy: f64) -> bool {
+    if pts.len() < 3 { return false }
+    let hit = false
+    let (px, py) = spx(a, pts[pts.len() - 1].x, pts[pts.len() - 1].z)
+    for p in pts {
+        let (x, y) = spx(a, p.x, p.z)
+        if (y > cy) != (py > cy) && cx < (px - x) * (cy - y) / (py - y) + x { hit = !hit }
+        px = x
+        py = y
+    }
+    hit
+}
+
+// Screen heading (0 = up, clockwise) of a game yaw, through the projection.
+pub fn heading(a: App, x: f64, z: f64, yaw: f64) -> Option<f64> {
+    let r = yaw * std.f64.PI / 180.0
+    bearing(a, x, z, x + 5.0 * std.f64.sin(r), z + 5.0 * std.f64.cos(r))
+}
+
+pub fn bearing(a: App, x0: f64, z0: f64, x1: f64, z1: f64) -> Option<f64> {
+    let (ax, ay) = wpx(a, x0, z0)
+    let (bx, by) = wpx(a, x1, z1)
+    let dx = bx - ax
+    let dy = by - ay
+    if dx == 0.0 && dy == 0.0 { return .None }
+    let d = std.f64.atan2(dx, -dy) * 180.0 / std.f64.PI
+    .Some(((d % 360.0) + 360.0) % 360.0)
+}
+
+pub fn compass(deg: f64) -> str {
+    let pts = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"]
+    let n = ((deg % 360.0) + 360.0) % 360.0
+    pts[(std.f64.round(n / 45.0).to_u64()) % 8].clone()
+}
+
+// Nearest extract for the chosen side (shared ones count for both): index into data.extracts.
+pub fn nearest_extract(a: App) -> Option<(u64, f64)> {
+    let .Some(p) = a.live.player else { return .None }
+    if !on_this_map(a) { return .None }
+    let best: Option<(u64, f64)> = .None
+    for i in 0..a.data.extracts.len() {
+        let e = a.data.extracts[i]
+        if e.faction != "shared" && e.faction != a.faction { continue }
+        let d = std.f64.hypot(e.pos.x - p.x, e.pos.z - p.z)
+        let better = if best is .Some(b) { d < b.1 } else { true }
+        if better { best = .Some((i, d)) }
+    }
+    best
+}
+
+// Raid ms left: the map's raid length counted from GameStarted. None when no clock.
+pub fn raid_left(a: App) -> Option<i64> {
+    let r = a.live.raid
+    if r.status != "started" || r.started_at == 0 || r.duration_min == 0 { return .None }
+    let left = (r.started_at + r.duration_min * 60000).to_i64() - a.now.to_i64()
+    if left < -300000 { return .None }
+    .Some(left)
+}
+
+// In the first 5 minutes of a raid: the 8 nearest PMC spawns 40-400 m away.
+pub fn spawn_lines(a: App) -> Vec<(tnl.maps.P3, f64)> {
+    let out: Vec<(tnl.maps.P3, f64)> = []
+    let .Some(p) = a.live.player else { return out }
+    if !on_this_map(a) { return out }
+    let r = a.live.raid
+    let early = r.status == "starting" || (r.status == "started" && r.started_at > 0 && a.now < r.started_at + 300000)
+    if !early { return out }
+    for s in a.data.spawns {
+        if !s.pmc { continue }
+        let d = std.f64.hypot(s.pos.x - p.x, s.pos.z - p.z)
+        if d > 40.0 && d < 400.0 { out.push((s.pos, d)) }
+    }
+    out.sort_by { x, y => x.1.cmp(y.1) }
+    out.truncate(8)
+    out
+}
+
+pub fn show_toast(mut a: App, text: str) { toast_for(mut a, text, 2600) }
+
+priv fn toast_for(mut a: App, text: str, ms: u64) {
+    a.toast = text.clone()
+    a.toast_until = a.now + ms
+}
+
+priv fn sound(mut a: App, name: str) { if a.sounds { a.jobs.push(tnl.work.Job.Sound { name: name.clone() }) } }
+
+pub fn spawn_side(s: tnl.maps.Spawn) -> str { if s.pmc { if s.all { "PMC / Scav" } else { "PMC" } } else { "Scav" } }
+
+// ---------------------------------------------------------------- picking
+
+priv fn dist2(ax: f64, ay: f64, bx: f64, by: f64) -> f64 { (ax - bx) * (ax - bx) + (ay - by) * (ay - by) }
+
+priv fn coord(p: tnl.maps.P3) -> Row { Row { k: "Pos", v: "${fmt(p.x)}, ${fmt(p.z)} · h ${fmt(p.y)}" } }
+
+pub fn fmt(n: f64) -> str {
+    let r = std.f64.round(n * 10.0) / 10.0
+    let s = "$r"
+    if s.contains(".") { s } else { "$s.0" }
+}
+
+pub fn pct(f: f64) -> str { "${std.f64.round(f * 100.0).to_i64()}%" }
+
+// The marker nearest to a click (14 px), as a popup.
+pub fn pick(a: App, cx: f64, cy: f64) -> Option<Popup> {
+    if tnl.pins.pick(a, cx, cy) is .Some(p) { return .Some(p) }
+    pick_in(a, LAYERS, cx, cy)
+}
+
+// The same in one layer only (LAYERS = every layer that is on).
+pub fn pick_in(a: App, only: u64, cx: f64, cy: f64) -> Option<Popup> {
+    let best: Option<Popup> = .None
+    let bd: f64 = 18.0 * 18.0 // extracts are bigger
+    if on_layer(a, only, L_EXTRACTS) {
+        for e in a.data.extracts {
+            if e.faction != "shared" && e.faction != a.faction { continue }
+            let (sx, sy) = spx(a, e.pos.x, e.pos.z)
+            let d = dist2(sx, sy, cx, cy)
+            if d < bd {
+                bd = d
+                let rows: Vec<Row> = [Row { k: "Faction", v: match e.faction { "pmc" => "PMC", "scav" => "Scav", _ => "Shared" } }]
+                if e.switch { rows.push(Row { k: "Needs", v: "switch / power" }) }
+                rows.push(coord(e.pos))
+                best = .Some(Popup { title: e.name.clone(), icon: "extract", color: faction_color(e.faction), wx: wpx(a, e.pos.x, e.pos.z).0, wy: wpx(a, e.pos.x, e.pos.z).1, rows })
+            }
+        }
+    }
+    if best.is_some() { return best }
+    if on_layer(a, only, L_QUESTS) { if tnl.qmap.pick(a, cx, cy) is .Some(m) { return .Some(tnl.qmap.popup(a, m)) } }
+    bd = 14.0 * 14.0
+    if on_layer(a, only, L_TRANSITS) {
+        for t in a.data.transits {
+            let (sx, sy) = spx(a, t.pos.x, t.pos.z)
+            let d = dist2(sx, sy, cx, cy)
+            if d < bd { bd = d; best = .Some(Popup { title: t.name.clone(), icon: "transit", color: "#a873ea", wx: wpx(a, t.pos.x, t.pos.z).0, wy: wpx(a, t.pos.x, t.pos.z).1, rows: [coord(t.pos)] }) }
+        }
+    }
+    if on_layer(a, only, L_BTR) {
+        for b in a.data.btr {
+            let (sx, sy) = spx(a, b.pos.x, b.pos.z)
+            let d = dist2(sx, sy, cx, cy)
+            if d < bd { bd = d; best = .Some(Popup { title: b.name.clone(), icon: "btr", color: "#9fb36a", wx: wpx(a, b.pos.x, b.pos.z).0, wy: wpx(a, b.pos.x, b.pos.z).1, rows: [coord(b.pos)], text: "BTR taxi stop" }) }
+        }
+    }
+    if on_layer(a, only, L_BOSSES) {
+        for b in a.data.bosses {
+            let (sx, sy) = spx(a, b.pos.x, b.pos.z)
+            let d = dist2(sx, sy, cx, cy)
+            if d < bd {
+                bd = d
+                let rows: Vec<Row> = [Row { k: "Spawn chance", v: pct(b.chance) }, Row { k: "Location", v: "${b.loc} (${pct(b.loc_chance)})" }]
+                if b.escorts != "" { rows.push(Row { k: "Escorts", v: b.escorts.clone() }) }
+                rows.push(coord(b.pos))
+                best = .Some(Popup { title: b.name.clone(), icon: "boss", color: "#e45d50", wx: wpx(a, b.pos.x, b.pos.z).0, wy: wpx(a, b.pos.x, b.pos.z).1, rows })
+            }
+        }
+    }
+    if on_layer(a, only, L_LOCKS) {
+        for l in a.data.locks {
+            let (sx, sy) = spx(a, l.pos.x, l.pos.z)
+            let d = dist2(sx, sy, cx, cy)
+            if d < bd {
+                bd = d
+                let name = if a.game.items.lookup(l.key) is .Some(it) { it.name.clone() } else { "Unknown key" }
+                let rows: Vec<Row> = [Row { k: "Lock", v: tnl.maps.title_case(l.kind) }]
+                if l.power { rows.push(Row { k: "Needs", v: "power" }) }
+                if a.game.items.lookup(l.key) is .Some(it) {
+                    if it.avg24h > 0.0 { rows.push(Row { k: "Avg 24h", v: rub(it.avg24h) }) }
+                    if it.last_low > 0.0 { rows.push(Row { k: "Last low", v: rub(it.last_low) }) }
+                }
+                rows.push(coord(l.pos))
+                best = .Some(Popup { title: name, icon: "key", color: "#dcc57d", wx: wpx(a, l.pos.x, l.pos.z).0, wy: wpx(a, l.pos.x, l.pos.z).1, rows })
+            }
+        }
+    }
+    if on_layer(a, only, L_WEAPONS) {
+        for w in a.data.weapons {
+            let (sx, sy) = spx(a, w.pos.x, w.pos.z)
+            let d = dist2(sx, sy, cx, cy)
+            if d < bd { bd = d; best = .Some(Popup { title: w.name.clone(), icon: "weapon", color: "#d4834a", wx: wpx(a, w.pos.x, w.pos.z).0, wy: wpx(a, w.pos.x, w.pos.z).1, rows: [coord(w.pos)] }) }
+        }
+    }
+    if on_layer(a, only, L_SWITCHES) {
+        for s in a.data.switches {
+            let (sx, sy) = spx(a, s.pos.x, s.pos.z)
+            let d = dist2(sx, sy, cx, cy)
+            if d < bd {
+                bd = d
+                let rows: Vec<Row> = []
+                if s.kind != "" { rows.push(Row { k: "Type", v: s.kind.clone() }) }
+                rows.push(coord(s.pos))
+                best = .Some(Popup { title: s.name.clone(), icon: "switch", color: "#5ec7b8", wx: wpx(a, s.pos.x, s.pos.z).0, wy: wpx(a, s.pos.x, s.pos.z).1, rows })
+            }
+        }
+    }
+    if on_layer(a, only, L_SPAWNS) {
+        for s in a.data.spawns {
+            let (sx, sy) = spx(a, s.pos.x, s.pos.z)
+            let d = dist2(sx, sy, cx, cy)
+            if d < bd {
+                bd = d
+                let side = spawn_side(s)
+                let rows: Vec<Row> = []
+                if s.zone != "" && s.zone.len() < 30 { rows.push(Row { k: "Zone", v: s.zone.clone() }) }
+                rows.push(coord(s.pos))
+                best = .Some(Popup { title: "$side spawn", icon: "spawn", color: "#8fbf5a", wx: wpx(a, s.pos.x, s.pos.z).0, wy: wpx(a, s.pos.x, s.pos.z).1, rows })
+            }
+        }
+    }
+    if on_layer(a, only, L_CONTAINERS) {
+        for c in a.data.containers {
+            if !tnl.loot.shown(a, c.kind) { continue }
+            let (sx, sy) = spx(a, c.pos.x, c.pos.z)
+            let d = dist2(sx, sy, cx, cy)
+            if d < bd { bd = d; best = .Some(Popup { title: c.name.clone(), icon: "container", color: "#c9a15a", wx: wpx(a, c.pos.x, c.pos.z).0, wy: wpx(a, c.pos.x, c.pos.z).1, rows: [coord(c.pos)] }) }
+        }
+    }
+    if on_layer(a, only, L_LOOSE) {
+        for l in a.data.loose {
+            let (sx, sy) = spx(a, l.pos.x, l.pos.z)
+            let d = dist2(sx, sy, cx, cy)
+            if d < bd {
+                bd = d
+                let list: Vec<(str, f64)> = []
+                for id in l.items {
+                    if a.game.items.lookup(id) is .Some(it) { list.push((it.name.clone(), if it.avg24h > 0.0 { it.avg24h } else { it.last_low })) } else { list.push((id.clone(), 0.0)) }
+                }
+                list.sort_by { x, y => y.1.cmp(x.1) }
+                let rows: Vec<Row> = []
+                let items: Vec<Row> = []
+                for i in 0..std.num.min(list.len(), 25u64) { items.push(Row { k: list[i].0.clone(), v: if list[i].1 > 0.0 { rub(list[i].1) } else { "" } }) }
+                if list.len() > 25 { items.push(Row { k: "+${list.len() - 25} more", v: "" }) }
+                rows.push(coord(l.pos))
+                best = .Some(Popup { title: "Loose loot (${list.len()})", icon: "loot", color: "#b7c4c9", wx: wpx(a, l.pos.x, l.pos.z).0, wy: wpx(a, l.pos.x, l.pos.z).1, rows, list: items, note: "Prices: avg 24h, else last low" })
+            }
+        }
+    }
+    if best.is_some() { return best }
+    if on_layer(a, only, L_HAZARDS) {
+        for h in a.data.hazards {
+            let near = if h.outline.len() > 2 { inside(a, h.outline, cx, cy) } else if h.pos is .Some(p) {
+                let (sx, sy) = spx(a, p.x, p.z)
+                dist2(sx, sy, cx, cy) < std.f64.pow(std.num.max(8.0, 5.0 * tnl.cam.scale(a.cam) * std.f64.abs(a.meta.t0)), 2.0)
+            } else { false }
+            if !near { continue }
+            let rows: Vec<Row> = [Row { k: "Type", v: tnl.maps.title_case(h.kind) }]
+            if h.pos is .Some(p) { rows.push(coord(p)) }
+            let (wx, wy) = tnl.cam.to_world(a.cam, cx, cy)
+            return .Some(Popup { title: h.name.clone(), icon: "hazard", color: "#e04a3c", wx, wy, rows })
+        }
+    }
+    if on_layer(a, only, L_ARTILLERY) {
+        for z in a.data.artillery {
+            if !inside(a, z.outline, cx, cy) { continue }
+            let (wx, wy) = tnl.cam.to_world(a.cam, cx, cy)
+            return .Some(Popup { title: "Artillery zone", icon: "artillery", color: "#e0903c", wx, wy, rows: [], text: "Shelled during artillery events" })
+        }
+    }
+    best
+}
+
+priv fn on_layer(a: App, only: u64, i: u64) -> bool { a.layers[i] && (only == LAYERS || only == i) }
+
+// 12345 -> "12k", like the web version's short ruble amounts.
+pub fn rub(n: f64) -> str {
+    let a = std.f64.abs(n)
+    if a >= 1000000.0 { return "${std.f64.round(n / 100000.0) / 10.0}M ₽" }
+    if a >= 10000.0 { return "${std.f64.round(n / 1000.0).to_i64()}k ₽" }
+    if a >= 1000.0 { return "${std.f64.round(n / 100.0) / 10.0}k ₽" }
+    "${std.f64.round(n).to_i64()} ₽"
+}
+
+// ---------------------------------------------------------------- events
+
+pub fn on(mut a: App, move msg: Msg) needs { std.sys.Fs, std.sys.Env } {
+    match move msg {
+        Msg.Layer { i } => { if i < a.layers.len() { a.layers[i] = !a.layers[i]; a.prefs_dirty = true; a.loot_dirty = true } }
+        Msg.PickMap { i } => {
+            a.menu = 0
+            if i < a.maps.len() { let k = a.maps[i].0.clone(); switch_map(mut a, k) }
+        }
+        Msg.PickFloor { i } => {
+            a.menu = 0
+            if i == -2 { a.floor_auto = true; auto_floor(mut a) } else { a.floor_auto = false; set_floor(mut a, i) }
+        }
+        Msg.Menu { m } => { a.menu = if a.menu == m { 0 } else { m } }
+        Msg.Panel { t } => {
+            // 5 = settings, over whatever panel is open
+            if t == 5 { a.drawer = !a.drawer; a.draft = a.cfg.clone() }
+            else if a.drawer { a.drawer = false; a.panel = t }
+            else { a.panel = if a.panel == t { 0 } else { t } }
+            a.prefs_dirty = true
+        }
+        Msg.Tab { t } => { a.panel = t; a.prefs_dirty = true }
+        Msg.Follow => {
+            a.follow = !a.follow
+            a.prefs_dirty = true
+            if a.follow { center_player(mut a) }
+        }
+        Msg.Trail => { a.show_trail = !a.show_trail; a.prefs_dirty = true }
+        Msg.ClearTrail => { tnl.live.reset_trail(mut a.live) }
+        Msg.Brief => tnl.brief.toggle(mut a),
+        Msg.NearestExtract => {
+            if nearest_extract(a) is .Some((i, _)) {
+                a.follow = false
+                let e = a.data.extracts[i].clone()
+                let (wx, wy) = wpx(a, e.pos.x, e.pos.z)
+                a.cam.z = std.num.max(a.cam.z, a.meta.max_zoom - 2.0)
+                tnl.cam.center_on(mut a.cam, wx, wy)
+                let (sx, sy) = spx(a, e.pos.x, e.pos.z)
+                a.popup = pick_in(a, L_EXTRACTS, sx, sy)
+            }
+        }
+        Msg.ZoomIn => tnl.cam.zoom_at(mut a.cam, a.cam.vw / 2.0, a.cam.vh / 2.0, a.cam.z + 1.0),
+        Msg.ZoomOut => tnl.cam.zoom_at(mut a.cam, a.cam.vw / 2.0, a.cam.vh / 2.0, a.cam.z - 1.0),
+        Msg.Wheel { x, y, dy } => {
+            if dy != 0.0 { tnl.cam.zoom_at(mut a.cam, x.to_f64(), y.to_f64(), a.cam.z + if dy < 0.0 { 0.5 } else { -0.5 }) }
+        }
+        Msg.Down { x, y, right } => {
+            a.menu = 0
+            a.find_open = false
+            a.focus = "none"
+            if right { tnl.pins.ask(mut a, x.to_f64(), y.to_f64()); return }
+            a.down = true
+            a.moved = 0.0
+            a.lx = x
+            a.ly = y
+        }
+        Msg.Drag { x, y } => {
+            if a.down {
+                tnl.cam.pan(mut a.cam, (x - a.lx).to_f64(), (y - a.ly).to_f64())
+                a.moved += std.f32.abs(x - a.lx) + std.f32.abs(y - a.ly)
+                a.lx = x
+                a.ly = y
+                if a.moved > 4.0 { a.follow = false }
+            }
+        }
+        Msg.Up { x, y } => {
+            if a.down && a.moved <= 4.0 { a.popup = pick(a, x.to_f64(), y.to_f64()) }
+            a.down = false
+        }
+        Msg.ClosePopup => { a.popup = .None }
+        Msg.Faction { scav } => { a.faction = if scav { "scav" } else { "pmc" }; a.prefs_dirty = true; tnl.qmap.reroute(mut a) }
+        Msg.QuestFilter { s } => { a.q_filter = s }
+        Msg.QuestToggle { t } => tnl.qmap.toggle(mut a, t),
+        Msg.ObjectiveDone { t, o } => tnl.qmap.done(mut a, t, o),
+        Msg.QuestLocate { t, o } => tnl.qmap.locate(mut a, t, o),
+        Msg.QuestGuide { t } => tnl.qmap.toggle_guide(mut a, t),
+        Msg.Open { url } => { a.jobs.push(tnl.work.Job.Browse { url }) }
+        Msg.KindToggle { i } => tnl.loot.toggle(mut a, i),
+        Msg.KindsAll { on } => tnl.loot.all(mut a, on),
+        Msg.KindsOpen => { a.kinds_open = !a.kinds_open; a.prefs_dirty = true }
+        Msg.Find { s } => { a.find = s; tnl.find.run(mut a) }
+        Msg.FindStep { down } => tnl.find.step(mut a, down),
+        Msg.FindPick { i } => tnl.find.pick(mut a, i),
+        Msg.FindFocus => { a.focus = "search" }
+        Msg.Escape => {
+            if a.new_pin.is_some() { a.new_pin = .None }
+            else if a.menu > 0 { a.menu = 0 }
+            else if a.find != "" { a.find = ""; tnl.find.run(mut a) }
+            else if a.popup.is_some() { a.popup = .None }
+            a.focus = "none"
+        }
+        Msg.PinLabel { s } => { if a.new_pin is .Some(p) { let n = p.clone(); n.label = s; a.new_pin = .Some(n) } }
+        Msg.PinColor { i } => { if a.new_pin is .Some(p) { let n = p.clone(); n.color = i; a.new_pin = .Some(n) } }
+        Msg.PinFocus => { a.focus = "pin-now" }
+        Msg.PinAdd => tnl.pins.add(mut a),
+        Msg.PinDelete { id } => tnl.pins.remove(mut a, id),
+        Msg.AutoSync => {
+            a.auto_sync = !a.auto_sync
+            a.prefs_dirty = true
+            if a.auto_sync { tnl.qmap.sync(mut a); tnl.qmap.refresh(mut a) }
+            show_toast(mut a, if a.auto_sync { "Quest auto-sync on" } else { "Quest auto-sync off" })
+        }
+        Msg.Sounds => {
+            a.sounds = !a.sounds
+            a.prefs_dirty = true
+            sound(mut a, "flea")
+            show_toast(mut a, if a.sounds { "Sounds on" } else { "Sounds off" })
+        }
+        Msg.SetName { s } => { a.draft.player_name = s }
+        Msg.SetShots { s } => { a.draft.screenshots_path = s }
+        Msg.SetLogs { s } => { a.draft.logs_path = s }
+        Msg.SetLang { lang } => { a.draft.language = lang }
+        Msg.SetDelete => { a.draft.delete_screenshots = !a.draft.delete_screenshots }
+        Msg.SetSave => save_settings(mut a),
+    }
+}
+
+priv fn save_settings(mut a: App) needs { std.sys.Fs, std.sys.Env } {
+    let c = a.draft.clone()
+    c.player_name = c.player_name.trim().clone()
+    c.screenshots_path = c.screenshots_path.trim().clone()
+    c.logs_path = c.logs_path.trim().clone()
+    if !tnl.host.save_config(c) { show_toast(mut a, "Save failed: config.json could not be written"); return }
+    let lang = c.language != a.cfg.language
+    let moved = c.logs_path != a.cfg.logs_path || c.screenshots_path != a.cfg.screenshots_path || c.player_name != a.cfg.player_name
+    a.cfg = c
+    if moved { start_watch(mut a); tnl.qmap.refresh(mut a) }
+    if lang { load_again(mut a) }
+    a.drawer = false
+    a.focus = "none"
+    show_toast(mut a, if lang { "Settings saved · loading names…" } else { "Settings saved" })
+}
+
+pub fn center_player(mut a: App) {
+    let .Some(p) = a.live.player else { return }
+    if !on_this_map(a) { return }
+    let (wx, wy) = wpx(a, p.x, p.z)
+    tnl.cam.center_on(mut a.cam, wx, wy)
+}
+
+// Once a second and on new screenshots: logs, raid, map switches, auto floor, follow.
+pub fn tick(mut a: App, logs: bool) needs { std.sys.Fs } {
+    if logs { tnl.logs.poll(mut a.watch, mut a.live, a.game.look, a.tz_ms) }
+    tnl.host.poll_shots(mut a.shots, mut a.live, a.cfg, a.now)
+    if logs {
+        if raid_left(a) is .Some(left) {
+            // one alert when the clock passes 5 minutes, not when the app opens later than that
+            if left <= 300000 && left > 280000 && a.warned != a.live.raid.started_at {
+                a.warned = a.live.raid.started_at
+                toast_for(mut a, "5 minutes left in the raid", 6000)
+                sound(mut a, "five")
+            }
+        }
+        // new prices and quests every 6 hours, never during a raid
+        if a.now > a.loaded_ts + 6 * 3600000 && a.live.raid.status != "started" { load_again(mut a) }
+    }
+    let evs = std.mem.take(mut a.live.events)
+    for ev in evs {
+        match ev {
+            tnl.live.Ev.Map { map, .. } => { if map != a.key { switch_map(mut a, map); show_toast(mut a, "Map: ${map_name(a, map)}") } }
+            tnl.live.Ev.Position => {
+                if a.live.map != "" && a.live.map != a.key { switch_map(mut a, a.live.map.clone()) }
+                auto_floor(mut a)
+                if a.follow { center_player(mut a) }
+                tnl.qmap.reroute(mut a)
+            }
+            tnl.live.Ev.Raid => {
+                let r = a.live.raid.clone()
+                // the log tells whether this raid is PMC or Scav: show that side's extracts
+                if (r.side == "scav" || r.side == "pmc") && r.status != "ended" && a.faction != r.side {
+                    a.faction = r.side.clone()
+                    a.prefs_dirty = true
+                    tnl.qmap.reroute(mut a)
+                    show_toast(mut a, "${if r.side == "scav" { "Scav" } else { "PMC" }} raid · showing your extracts")
+                }
+                tnl.brief.on_raid(mut a, r)
+                if r.reconnect && (r.status == "started" || r.status == "starting") {
+                    if r.status == "started" { show_toast(mut a, "Reconnected · trail and raid timer kept") }
+                } else if r.countdown {
+                    show_toast(mut a, "Raid starting…")
+                    sound(mut a, "raid")
+                } else if r.status == "started" { show_toast(mut a, "Raid started${if r.map == "" { "" } else { " · ${map_name(a, tnl.live.normalize_map(r.map))}" }}") }
+            }
+            tnl.live.Ev.Quest { id, status } => { if a.auto_sync { tnl.qmap.on_log(mut a, id, status) } }
+            tnl.live.Ev.Mode { mode } => {
+                show_toast(mut a, "Game mode: ${if mode == "pve" { "PvE" } else { "PvP" }} · reloading data…")
+                load_again(mut a)
+            }
+            tnl.live.Ev.Flea { kind, item, count, buyer } => {
+                let name = if a.game.items.get_view_str(item) is .Some(it) { it.name.clone() } else { "item" }
+                let what = "${if count > 1 { "${count}× " } else { "" }}$name"
+                if kind == "sold" {
+                    toast_for(mut a, "Flea: sold $what${if buyer == "" { "" } else { " to $buyer" }}", 7000)
+                    sound(mut a, "flea")
+                } else { toast_for(mut a, "Flea: offer expired · $what", 7000) }
+            }
+            _ => (),
+        }
+    }
+}
+
+// An answer from the background workers.
+pub fn arrived(mut a: App, move d: tnl.work.Done) {
+    match move d {
+        tnl.work.Done.Tile { url, img } => {
+            if a.tiles.asked.remove(url) { a.tiles.have.insert(url, img); a.tiles_new = true }
+        }
+        tnl.work.Done.Picture { url, img } => {
+            a.pics.insert(url.clone(), (img.w, img.h))
+            if img.w > 0 { a.uploads.push(Upload { slot: "img:$url", px: img.px, w: img.w, h: img.h }) }
+        }
+        tnl.work.Done.Svg { key, raw } => svg_arrived(mut a, key, raw),
+        tnl.work.Done.Guide { id, guide } => { a.guides.insert(id, guide) }
+        tnl.work.Done.Browsed { ok } => { if !ok { show_toast(mut a, "Could not open the browser") } }
+        tnl.work.Done.Icon { name, small, big } => {
+            if small.w > 0 {
+                a.uploads.push(Upload { slot: "c-$name", px: big.px, w: big.w, h: big.h })
+                a.loot_px.insert(name, small)
+                a.loot_dirty = true
+            } else { let _ = a.asked.remove("icon:$name") }
+        }
+        tnl.work.Done.Loaded { game } => new_game(mut a, move game),
+        tnl.work.Done.Goons { ok, list } => { if ok { a.game.world.goons = list } }
+        tnl.work.Done.Played => (),
+    }
+}
+
+pub fn prefs(a: App) -> tnl.prefs.Prefs {
+    tnl.prefs.Prefs { layers: a.layers.clone(), faction: a.faction.clone(), follow: a.follow, trail: a.show_trail, panel: a.panel, quests: a.q.clone(), hidden_containers: a.hidden.items().clone(), types_open: a.kinds_open, auto_sync: a.auto_sync, sounds: a.sounds }
+}

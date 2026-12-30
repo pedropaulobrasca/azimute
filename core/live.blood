@@ -1,0 +1,139 @@
+namespace tnl.live
+
+// Everything the app knows right now: what is saved in cache/state.json plus what the game logs say.
+
+@derive(std.Json)
+pub struct Raid {
+    status: str = "" // loading | matching | starting | started | ended, empty = no raid seen
+    map: str = ""
+    short_id: str = ""
+    reconnect: bool = false
+    countdown: bool = false
+    started_at: u64 = 0 // ms, when the in-game raid clock starts (GameStarted)
+    duration_min: u64 = 0
+    side: str = "" // pmc | scav | empty when not learned yet
+}
+
+@derive(std.Json)
+pub struct Member { side: str = "", level: Option<u64> = .None, ready: bool = false, ts: u64 = 0 }
+
+// What changed, for the UI (sounds, toasts, map switch) and the squad host.
+pub enum Ev {
+    Map { map: str, source: str }
+    Raid
+    Quest { id: str, status: str }
+    Controls
+    Group
+    Flea { kind: str, item: str, count: u64, buyer: str }
+    Mode { mode: str }
+    Level
+    Trail
+    Position
+}
+
+pub struct Live {
+    map: str = ""
+    player: Option<tnl.state.Player> = .None
+    trail: Vec<tnl.state.Pt> = []
+    pins: Vec<tnl.state.Pin> = []
+    quests: Map<str, tnl.state.Quest> = Map.new()
+    hideout: Map<str, u64> = Map.new()
+    level: Option<u64> = .None
+    trader_levels: Map<str, u64> = Map.new()
+    raid: Raid = Raid {}
+    group: Map<str, Member> = Map.new()
+    screenshot_keys: Option<Vec<str>> = .None // None until the game logged its control settings
+    squad: Map<str, tnl.state.Player> = Map.new()
+    squad_quests: Map<str, Vec<str>> = Map.new()
+    game_mode: str = "regular"
+    events: Vec<Ev> = []
+    dirty: bool = false // state.json needs a save
+}
+
+pub fn from_saved(move s: tnl.state.Saved) -> Live {
+    Live {
+        map: s.map
+        player: s.player
+        trail: s.trail
+        pins: s.pins
+        quests: s.quests
+        hideout: s.hideout
+        level: s.level
+        trader_levels: s.trader_levels
+    }
+}
+
+pub fn to_saved(l: Live) -> tnl.state.Saved {
+    tnl.state.Saved {
+        map: l.map.clone()
+        player: l.player.clone()
+        trail: l.trail.clone()
+        pins: l.pins.clone()
+        quests: l.quests.clone()
+        hideout: l.hideout.clone()
+        level: l.level
+        trader_levels: l.trader_levels.clone()
+    }
+}
+
+pub fn normalize_map(name: str) -> str {
+    match name {
+        "night-factory" => "factory",
+        "infected-factory" => "factory",
+        "ground-zero-21" => "ground-zero",
+        "ground-zero-tutorial" => "ground-zero",
+        "the-lab-dark" => "the-lab",
+        "infected-lab" => "the-lab",
+        _ => name.clone(),
+    }
+}
+
+pub fn set_map(mut l: Live, map: str, source: str) {
+    let m = normalize_map(map)
+    if m == "" || m == l.map { return }
+    l.map = m.clone()
+    l.events.push(Ev.Map { map: m, source: source.clone() })
+    l.dirty = true
+}
+
+pub fn reset_trail(mut l: Live) {
+    if l.trail.is_empty() { return }
+    l.trail.clear()
+    l.events.push(Ev.Trail)
+    l.dirty = true
+}
+
+// A new position of the local player (screenshot or manual).
+pub fn set_player(mut l: Live, name: str, x: f64, y: f64, z: f64, yaw: Option<f64>, map: str, source: str, now: u64) {
+    let m = if map == "" { l.map.clone() } else { normalize_map(map) }
+    if m != "" && m != l.map { set_map(mut l, m, source) }
+    let prev_map = if l.player is .Some(p) { p.map.clone() } else { "" }
+    if l.player.is_some() && prev_map != m { l.trail.clear() }
+    l.player = .Some(tnl.state.Player { name: name.clone(), x, y, z, yaw, map: m, ts: now, source: source.clone() })
+    l.trail.push(tnl.state.Pt { x, y, z, ts: now })
+    if l.trail.len() > tnl.state.TRAIL_MAX {
+        let extra = l.trail.len() - tnl.state.TRAIL_MAX
+        let keep: Vec<tnl.state.Pt> = []
+        for i in extra..l.trail.len() { keep.push(l.trail[i]) }
+        l.trail = keep
+    }
+    l.events.push(Ev.Position)
+    l.dirty = true
+}
+
+pub fn active_quests(l: Live) -> Vec<str> {
+    let out: Vec<str> = []
+    l.quests.for_each { k, q => if q.status == "started" { out.push(k.clone()) } }
+    out
+}
+
+test "player moves keep a trail and follow the map" {
+    let l = Live {}
+    set_player(mut l, "me", 1.0, 2.0, 3.0, .Some(10.0), "customs", "screenshot", 100)
+    set_player(mut l, "me", 2.0, 2.0, 3.0, .None, "", "screenshot", 200)
+    assert l.map == "customs"
+    assert l.trail.len() == 2
+    set_player(mut l, "me", 5.0, 0.0, 5.0, .None, "the-lab-dark", "screenshot", 300)
+    assert l.map == "the-lab"
+    assert l.trail.len() == 1
+}

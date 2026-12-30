@@ -1,0 +1,998 @@
+namespace tnl.draw
+
+// The window: top bar, map, side panel, HUD and status bar, in the web version's look (public/css/app.css).
+
+pub const TOP_H: f32 = 52.0
+pub const STATUS_H: f32 = 26.0
+pub const PANEL_W: f32 = 360.0
+
+// ---------------------------------------------------------------- colors
+
+priv fn hexv(c: u8) -> u32 {
+    if c >= '0' && c <= '9' { return (c - '0').to_u32() }
+    if c >= 'a' && c <= 'f' { return (c - 'a' + 10).to_u32() }
+    if c >= 'A' && c <= 'F' { return (c - 'A' + 10).to_u32() }
+    0u32
+}
+
+// The window blends in linear light, where a faint color comes out much stronger than in a browser:
+// the opacity that gives the look of a CSS one, for faint fills over dark ground.
+pub fn faint(alpha: f32) -> f32 { std.f64.pow(alpha.to_f64(), 1.65).to_f32() }
+
+pub fn hex(s: str, alpha: f32) -> ui.Color {
+    let v: u32 = 0
+    for i in 1..std.num.min(s.len(), 7u64) { v = v * 16 + hexv(s.byte(i)) }
+    ui.Color.from_rgb(v, alpha)
+}
+
+pub fn c(v: u32) -> ui.Color { ui.Color.from_rgb(v, 1.0) }
+
+pub const BG: u32 = 0x0d0f0cu32
+pub const RAISE: u32 = 0x1b1f17u32
+pub const RAISE2: u32 = 0x23281du32
+pub const LINE: u32 = 0x2b3125u32
+pub const LINE2: u32 = 0x3b4332u32
+pub const TEXT: u32 = 0xdedbc8u32
+pub const TEXT2: u32 = 0xb9b6a2u32
+pub const MUTED: u32 = 0x858a74u32
+pub const KHAKI: u32 = 0xc9bb7au32
+pub const KHAKI_DIM: u32 = 0x8f8758u32
+pub const OLIVE: u32 = 0x6d7a3cu32
+pub const OLIVE2: u32 = 0x56612fu32
+pub const OK: u32 = 0x7cc456u32
+pub const WARN: u32 = 0xe3b443u32
+pub const BAD: u32 = 0xd9534au32
+pub const PANEL_SOLID: u32 = 0x141711u32
+
+priv fn panel_bg() -> ui.Color { ui.Color.from_rgb(0x121510u32, 0.94) }
+
+// Where the text fields ended up, so the loop can move the keyboard focus to them.
+pub struct Ids { search: ui.Id = ui.Id.none(), pin: ui.Id = ui.Id.none() }
+
+pub fn font(size: f32, face: u8) -> ui.Font { ui.Font { size_pt: size, face, explicit_face: true } }
+
+pub fn mono(size: f32) -> ui.Font { ui.Font { size_pt: size, face: ui.FACE_MONO, explicit_face: true } }
+
+// A text field in a box. An empty one shows its hint.
+pub fn field(mut v: ui.View<tnl.app.Msg>, key: str, hint: str, value: str, w: f32, code: bool, send: (move str) -> tnl.app.Msg) {
+    let box = v.style(ui.Style { radius: 6.0, border_w: 1.0, border: .Some(c(LINE2)), bg: .Some(c(RAISE)), clip_children: true })
+    v.zstack_box(ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: 36.0 }, style: box }) { mut v =>
+        let f = if code { mono(12.0) } else { font(14.0, ui.FACE_REGULAR) }
+        let st = v.style(ui.Style { color: .Some(c(if value == "" { MUTED } else { TEXT })), pad: ui.Insets.xy(10.0, 0.0), font: f, caret_ink: .Some(c(KHAKI)) })
+        v.field(key, hint, value, ui.FieldSpec { h: .Fixed { pt: 34.0 }, font: .Some(f), style: st }, send)
+    }
+}
+
+pub fn button(mut v: ui.View<tnl.app.Msg>, key: str, text: str, main: bool, move msg: tnl.app.Msg) {
+    let st = v.style(ui.Style { pad: ui.Insets.xy(16.0, 9.0), radius: 6.0, border_w: 1.0, border: .Some(c(if main { OLIVE } else { LINE2 })), bg: .Some(c(if main { OLIVE2 } else { RAISE })), hover_bg: .Some(c(if main { OLIVE } else { RAISE2 })) })
+    v.row(key, ui.Box { w: .Hug, h: .Hug, style: st }) { mut v => v.text("t", text, v.style(ui.Style { color: .Some(c(if main { 0xf1ecd0u32 } else { TEXT })), font: font(14.0, ui.FACE_SEMIBOLD) })) }
+    v.on_click(move msg)
+}
+
+// ---------------------------------------------------------------- icon images
+// Every icon the window uses, rasterized at 2x once and uploaded when the window opens.
+
+pub fn icon_list() -> Vec<(str, str, u64)> {
+    let out: Vec<(str, str, u64)> = []
+    for f in ["pmc", "scav", "shared"] { out.push(("ex-$f", tnl.icons.badge_svg("extract", tnl.app.faction_color(f)), 68u64)) }
+    out.push(("transit", tnl.icons.badge_svg("transit", "#a873ea"), 64u64))
+    out.push(("boss", tnl.icons.badge_svg("boss", "#e45d50"), 52u64))
+    out.push(("btr", tnl.icons.badge_svg("btr", "#9fb36a"), 52u64))
+    out.push(("key", tnl.icons.badge_svg("key", "#dcc57d"), 46u64))
+    out.push(("weapon", tnl.icons.badge_svg("weapon", "#d4834a"), 46u64))
+    out.push(("switch", tnl.icons.badge_svg("switch", "#5ec7b8"), 46u64))
+    out.push(("quest", tnl.icons.badge_svg("quest", "#e8ac3c"), 52u64))
+    out.push(("quest-item", tnl.icons.badge_svg("quest-item", "#e8ac3c"), 52u64))
+    out.push(("arrow", tnl.icons.arrow_svg("#f4ecd2"), 68u64))
+    out.push(("arrow-squad", tnl.icons.arrow_svg("#3fd0ec"), 56u64))
+    out.push(("dot", tnl.icons.dot_svg("#f4ecd2"), 68u64))
+    out.push(("brand", "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 32 32\"><path d=\"M16 3 26 28 16 22 6 28z\" fill=\"#c9bb7a\"/></svg>", 40u64))
+    for k in ["layers", "quests", "loot", "settings", "follow", "trail", "clear", "brief", "floor", "search", "close", "extract", "clock", "check", "quest", "hazard"] {
+        out.push(("g-$k", tnl.icons.plain_svg(k, "#b9b6a2"), 40u64))
+        out.push(("k-$k", tnl.icons.plain_svg(k, "#c9bb7a"), 40u64))
+        out.push(("w-$k", tnl.icons.plain_svg(k, "#f1ecd0"), 40u64))
+    }
+    out.push(("q-follow", tnl.icons.plain_svg("follow", "#e8ac3c"), 40u64))
+    for (k, col) in [("extract", "#c9bb7a"), ("transit", "#a873ea"), ("btr", "#9fb36a"), ("boss", "#e45d50"), ("key", "#dcc57d"), ("weapon", "#d4834a"), ("switch", "#5ec7b8"), ("spawn", "#8fbf5a"), ("container", "#c9a15a"), ("loot", "#b7c4c9"), ("quest", "#e8ac3c"), ("hazard", "#e04a3c"), ("artillery", "#e0903c")] { out.push(("h-$k", tnl.icons.plain_svg(k, col), 36u64)) }
+    for i in 0..6 { out.push(("pin$i", tnl.icons.pin_svg(tnl.app.PIN_COLORS[i]), 52u64)) }
+    for i in 0..tnl.app.LAYERS { out.push(("l$i", tnl.icons.plain_svg(tnl.app.layer_icon(i), tnl.app.layer_color(i)), 36u64)) }
+    out
+}
+
+pub fn img(a: tnl.app.App, name: str) -> ui.ImageId { a.images.lookup(name) ?? ui.ImageId.none() }
+
+// An image with its top-left at (x, y) of the parent and size w x h, also partly outside it. Padding
+// cannot be negative and anchors only reach 0..1, so a side that starts outside is a smaller box
+// scaled up around the anchor that puts its corner at the negative spot.
+priv fn place(mut v: ui.View<tnl.app.Msg>, key: str, im: ui.ImageId, x: f64, y: f64, w: f64, h: f64, opacity: f32) {
+    if im.is_none() || w <= 0.0 || h <= 0.0 || x + w < 1.0 || y + h < 1.0 { return }
+    let k: f64 = 1.0
+    if x < 0.0 { k = std.num.max(k, w / (w + x)) }
+    if y < 0.0 { k = std.num.max(k, h / (h + y)) }
+    let sw = w / k
+    let sh = h / k
+    let ax: f64 = if x < 0.0 { x / ((1.0 - k) * sw) } else { 0.0 }
+    let ay: f64 = if y < 0.0 { y / ((1.0 - k) * sh) } else { 0.0 }
+    let pad = ui.Insets { left: std.num.max(0.0, x).to_f32(), top: std.num.max(0.0, y).to_f32(), right: 0.0, bottom: 0.0, specified: true }
+    v.col(key, ui.Box { w: .Hug, h: .Hug, pad, style: v.style(ui.Style { blocks_input: false }) }) { mut v =>
+        let st = v.style(ui.Style { scale: k.to_f32(), anchor_x: ax.to_f32(), anchor_y: ay.to_f32(), blocks_input: false })
+        v.zstack_box(ui.Box { w: .Fixed { pt: sw.to_f32() }, h: .Fixed { pt: sh.to_f32() }, style: st }) { mut v =>
+            v.image_styled("i", ui.Size { w: sw.to_f32(), h: sh.to_f32() }, im, v.style(ui.Style { opacity, blocks_input: false }))
+        }
+    }
+}
+
+// A box whose top-left is at (x, y) >= 0 of the parent (labels, popups, HUD).
+priv fn at(mut v: ui.View<tnl.app.Msg>, key: str, x: f32, y: f32, body: (mut ui.View<tnl.app.Msg>) -> ()) {
+    v.col(key, ui.Box { w: .Fixed { pt: std.num.max(0.0, x) + 1400.0 }, h: .Hug, align: .Start, pad: ui.Insets { left: std.num.max(0.0, x), top: std.num.max(0.0, y), right: 0.0, bottom: 0.0, specified: true }, style: v.style(ui.Style { blocks_input: false }) }) { mut v =>
+        body(mut v)
+    }
+}
+
+// ---------------------------------------------------------------- canvas pages
+// A canvas holds at most 256 strokes and 128 triangles, so the map overlay is painted in pages:
+// every page runs the same pass and draws only its share. `want` = max counts the pages.
+
+pub struct Pen { want: u64, page: u64 = 0, s: u64 = 0, t: u64 = 0 }
+
+priv fn take(mut pen: Pen, strokes: u64, tris: u64) -> bool {
+    if pen.s + strokes > 250 || pen.t + tris > 124 { pen.page += 1; pen.s = 0; pen.t = 0 }
+    pen.s += strokes
+    pen.t += tris
+    pen.page == pen.want
+}
+
+priv fn pt(x: f64, y: f64) -> ui.canvas.Pt { ui.canvas.Pt.new(x.to_f32(), y.to_f32()) }
+
+// The renderer only cuts dashes when this cap bit is set.
+priv fn dashes(st: ui.canvas.StrokeStyle) -> ui.canvas.StrokeStyle {
+    let s = st
+    if s.dash_period > 0.0 { s.caps = s.caps | ui.CAP_DASH }
+    s
+}
+
+priv fn line(mut cx: ui.canvas.Ctx, mut pen: Pen, x1: f64, y1: f64, x2: f64, y2: f64, st: ui.canvas.StrokeStyle) {
+    if !take(mut pen, 1, 0) { return }
+    cx.line(pt(x1, y1), pt(x2, y2), dashes(st))
+}
+
+priv fn disc(mut cx: ui.canvas.Ctx, mut pen: Pen, x: f64, y: f64, r: f64, edge: f64, fill: ui.Color, ring: ui.Color) {
+    if !take(mut pen, 2, 0) { return }
+    let p = pt(x, y)
+    cx.arc(p, (r + edge / 2.0).to_f32(), 0.0, 6.2832, ui.canvas.StrokeStyle { width: edge.to_f32(), ink: ring })
+    cx.arc(p, (r / 2.0).to_f32(), 0.0, 6.2832, ui.canvas.StrokeStyle { width: r.to_f32(), ink: fill })
+}
+
+priv fn ring(mut cx: ui.canvas.Ctx, mut pen: Pen, x: f64, y: f64, r: f64, st: ui.canvas.StrokeStyle) {
+    if !take(mut pen, 1, 0) { return }
+    cx.arc(pt(x, y), r.to_f32(), 0.0, 6.2832, dashes(st))
+}
+
+priv fn outline(mut cx: ui.canvas.Ctx, mut pen: Pen, a: tnl.app.App, pts: Vec<tnl.maps.P3>, closed: bool, st: ui.canvas.StrokeStyle) {
+    if pts.len() < 2 { return }
+    let (fx, fy) = tnl.app.spx(a, pts[0].x, pts[0].z)
+    let px = fx
+    let py = fy
+    for i in 1..pts.len() {
+        let (x, y) = tnl.app.spx(a, pts[i].x, pts[i].z)
+        line(mut cx, mut pen, px, py, x, y, st)
+        px = x
+        py = y
+    }
+    if closed { line(mut cx, mut pen, px, py, fx, fy, st) }
+}
+
+// A filled polygon (fan from the first point: exact for convex shapes, the game's zones mostly are).
+priv fn fill(mut cx: ui.canvas.Ctx, mut pen: Pen, a: tnl.app.App, pts: Vec<tnl.maps.P3>, ink: ui.Color) {
+    if pts.len() < 3 { return }
+    let (fx, fy) = tnl.app.spx(a, pts[0].x, pts[0].z)
+    for i in 1..pts.len() - 1 {
+        if !take(mut pen, 0, 1) { continue }
+        let (bx, by) = tnl.app.spx(a, pts[i].x, pts[i].z)
+        let (qx, qy) = tnl.app.spx(a, pts[i + 1].x, pts[i + 1].z)
+        cx.tri_solid(pt(fx, fy), pt(bx, by), pt(qx, qy), ink, 0u32)
+    }
+}
+
+priv fn area(mut cx: ui.canvas.Ctx, mut pen: Pen, a: tnl.app.App, pts: Vec<tnl.maps.P3>, color: str, fill_a: f32, line_a: f32, dash: f32) {
+    fill(mut cx, mut pen, a, pts, hex(color, faint(fill_a)))
+    outline(mut cx, mut pen, a, pts, true, ui.canvas.StrokeStyle { width: 1.5, ink: hex(color, line_a), dash_period: dash, dash_duty: if dash > 0.0 { 0.55 } else { 1.0 } })
+}
+
+priv fn on_screen(a: tnl.app.App, x: f64, y: f64, m: f64) -> bool { x > -m && y > -m && x < a.cam.vw + m && y < a.cam.vh + m }
+
+priv fn level(a: tnl.app.App, p: tnl.maps.P3) -> f32 { if tnl.app.on_floor(a, p) { 1.0 } else { 0.28 } }
+
+priv fn paint(mut cx: ui.canvas.Ctx, a: tnl.app.App, want: u64) -> u64 {
+    let pen = Pen { want }
+    let L = a.layers
+    // areas
+    if L[tnl.app.L_EXTRACTS] {
+        for e in a.data.extracts {
+            if e.faction != "shared" && e.faction != a.faction { continue }
+            if e.outline.len() > 2 { let lv = level(a, e.pos); area(mut cx, mut pen, a, e.outline, tnl.app.faction_color(e.faction), 0.2 * lv, 0.9 * lv, 0.0) }
+        }
+    }
+    if L[tnl.app.L_TRANSITS] {
+        for t in a.data.transits { if t.outline.len() > 2 { let lv = level(a, t.pos); area(mut cx, mut pen, a, t.outline, "#a873ea", 0.2 * lv, 0.9 * lv, 0.0) } }
+    }
+    if L[tnl.app.L_HAZARDS] {
+        for h in a.data.hazards {
+            let lv = if h.pos is .Some(p) { level(a, p) } else { 1.0 }
+            if h.outline.len() > 2 { area(mut cx, mut pen, a, h.outline, "#d9483b", 0.22 * lv, 0.9 * lv, 0.0) }
+            else if h.pos is .Some(p) {
+                let (x, y) = tnl.app.spx(a, p.x, p.z)
+                let r = 5.0 * tnl.cam.scale(a.cam) * std.f64.abs(a.meta.t0)
+                disc(mut cx, mut pen, x, y, r, 1.5, hex("#d9483b", 0.22 * lv), hex("#d9483b", 0.9 * lv))
+            }
+        }
+    }
+    if L[tnl.app.L_ARTILLERY] {
+        for z in a.data.artillery { area(mut cx, mut pen, a, z.outline, "#e0903c", 0.12, 0.9, 11.0) }
+    }
+    if L[tnl.app.L_QUESTS] {
+        for m in a.q_marks {
+            if m.zone < 0 { continue }
+            let z = a.game.tasks.tasks[m.task].objectives[m.obj].zones[m.zone.to_u64()]
+            let lv = level(a, m.p)
+            if z.outline.len() > 2 { area(mut cx, mut pen, a, z.outline, "#e2a93b", 0.14 * lv, 0.95 * lv, 7.0) }
+            else {
+                let (x, y) = tnl.app.spx(a, m.p.x, m.p.z)
+                let half = std.num.max(z.sx, z.sz) / 2.0
+                let r = (if half > 0.0 { std.num.max(2.0, half) } else { 5.0 }) * tnl.cam.scale(a.cam) * std.f64.abs(a.meta.t0)
+                if on_screen(a, x, y, r) {
+                    disc(mut cx, mut pen, x, y, r, 0.0, hex("#e2a93b", faint(0.14 * lv)), hex("#e2a93b", 0.0))
+                    ring(mut cx, mut pen, x, y, r, ui.canvas.StrokeStyle { width: 1.5, ink: hex("#e2a93b", 0.95 * lv), dash_period: 7.0, dash_duty: 0.55 })
+                }
+            }
+        }
+    }
+    // dots
+    if L[tnl.app.L_SPAWNS] {
+        for s in a.data.spawns {
+            let (x, y) = tnl.app.spx(a, s.pos.x, s.pos.z)
+            if !on_screen(a, x, y, 10.0) { continue }
+            let lv = level(a, s.pos)
+            disc(mut cx, mut pen, x, y, 5.0, 2.0, hex(if s.pmc { "#8fbf5a" } else { "#d8b84a" }, 0.95 * lv), ui.Color.from_rgb(BG, lv))
+        }
+    }
+    // you: trail, line to the nearest extract, spawn lines
+    let here = tnl.app.on_this_map(a)
+    if here && a.show_trail && a.live.trail.len() > 1 {
+        let pts: Vec<tnl.maps.P3> = []
+        for t in a.live.trail { pts.push(tnl.maps.P3 { x: t.x, y: t.y, z: t.z }) }
+        outline(mut cx, mut pen, a, pts, false, ui.canvas.StrokeStyle { width: 3.0, ink: hex("#efe6c4", 0.75), dash_period: 7.0, dash_duty: 0.2 })
+    }
+    if a.live.player is .Some(p) {
+        if here {
+            let (px, py) = tnl.app.spx(a, p.x, p.z)
+            if L[tnl.app.L_EXLINE] {
+                if tnl.app.nearest_extract(a) is .Some((i, _)) {
+                    let e = a.data.extracts[i]
+                    let (ex, ey) = tnl.app.spx(a, e.pos.x, e.pos.z)
+                    line(mut cx, mut pen, px, py, ex, ey, ui.canvas.StrokeStyle { width: 2.0, ink: hex(tnl.app.faction_color(e.faction), 0.85), dash_period: 15.0, dash_duty: 0.53 })
+                }
+            }
+            if L[tnl.app.L_SPAWNLINES] {
+                for (s, d) in tnl.app.spawn_lines(a) {
+                    let (sx, sy) = tnl.app.spx(a, s.x, s.z)
+                    let fade = 1.0 - d / 500.0
+                    line(mut cx, mut pen, px, py, sx, sy, ui.canvas.StrokeStyle { width: 1.6, ink: hex("#e0604f", (0.35 + 0.5 * fade).to_f32()), dash_period: 10.0, dash_duty: 0.4 })
+                    disc(mut cx, mut pen, sx, sy, 4.0, 1.5, hex("#e0604f", 0.9), c(BG))
+                }
+            }
+        }
+    }
+    if L[tnl.app.L_ROUTE] && a.q_route.len() > 0 {
+        let pts: Vec<tnl.maps.P3> = []
+        if here { if a.live.player is .Some(p) { pts.push(tnl.maps.P3 { x: p.x, y: p.y, z: p.z }) } }
+        for s in a.q_route { pts.push(s.p) }
+        if a.q_exit >= 0 { pts.push(a.data.extracts[a.q_exit.to_u64()].pos) }
+        outline(mut cx, mut pen, a, pts, false, ui.canvas.StrokeStyle { width: 2.5, ink: hex("#e2a93b", 0.8), dash_period: 8.0, dash_duty: 0.3 })
+    }
+    pen.page + 1
+}
+
+// ---------------------------------------------------------------- map markers
+
+priv fn badge(mut v: ui.View<tnl.app.Msg>, a: tnl.app.App, key: str, name: str, x: f64, y: f64, full: f64, opacity: f32) {
+    if !on_screen(a, x, y, full) { return }
+    place(mut v, key, img(a, name), x - full / 2.0, y - full / 2.0, full, full, opacity)
+}
+
+// The label of an extract, transit or BTR stop: a dark box with the colored tag and the name.
+priv fn tag_label(mut v: ui.View<tnl.app.Msg>, a: tnl.app.App, key: str, x: f64, y: f64, half: f64, tag: str, name: str, color: str, opacity: f32) {
+    let lx = x + half + 6.0
+    let ly = y - 12.5
+    if lx < 0.0 || ly < 0.0 || lx > a.cam.vw || ly > a.cam.vh { return }
+    at(mut v, key, lx.to_f32(), ly.to_f32()) { mut v =>
+        let box = v.style(ui.Style { pad: ui.Insets { left: 4.0, top: 3.0, right: 8.0, bottom: 3.0, specified: true }, radius: 5.0, border_w: 1.5, border: .Some(hex(color, 1.0)), bg: .Some(ui.Color.from_rgb(0x0a0c09u32, 0.9)), opacity, blocks_input: false })
+        v.row("r", ui.Box { w: .Hug, h: .Hug, gap: 6.0, align: .Center, style: box }) { mut v =>
+            v.row("tag", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets.xy(5.0, 1.0), style: v.style(ui.Style { radius: 3.0, bg: .Some(hex(color, 1.0)), blocks_input: false }) }) { mut v =>
+                v.text("t", tag, v.style(ui.Style { color: .Some(c(BG)), font: ui.Font { size_pt: 10.0, face: ui.FACE_BOLD, explicit_face: true, letter_spacing: 0.8 }, blocks_input: false }))
+            }
+            v.text("n", name, v.style(ui.Style { color: .Some(c(0xf4f0dcu32)), font: font(13.5, ui.FACE_BOLD), blocks_input: false }))
+        }
+    }
+}
+
+priv fn place_labels(mut v: ui.View<tnl.app.Msg>, a: tnl.app.App) {
+    let scale = 0.11 * std.f64.pow(1.7, a.cam.z - a.meta.min_zoom)
+    // biggest first; a label overlapping a bigger one is hidden
+    let order: Vec<(f64, u64)> = []
+    for i in 0..a.meta.labels.len() { order.push((a.meta.labels[i].size, i)) }
+    order.sort_by { x, y => y.0.cmp(x.0) }
+    let kept: Vec<(f64, f64, f64, f64)> = []
+    for (_, i) in order {
+        let l = a.meta.labels[i]
+        let px = l.size * scale
+        if px < 9.0 { continue }
+        if l.y is .Some(h) { if tnl.meta.floor_of(a.meta, l.x, h, l.z) != a.floor { continue } }
+        let size = std.num.min(30.0, px)
+        let text = l.text.upper()
+        let f = ui.Font { size_pt: size.to_f32(), face: ui.FACE_BOLD, explicit_face: true, letter_spacing: (size * 0.12).to_f32() }
+        let w = v.measure_text(text, f).to_f64()
+        let h = size * 1.25
+        let (x, y) = tnl.app.spx(a, l.x, l.z)
+        let r = (x - w / 2.0, y - h / 2.0, x + w / 2.0, y + h / 2.0)
+        let hit = false
+        for k in kept { if r.0 < k.2 + 4.0 && r.2 > k.0 - 4.0 && r.1 < k.3 + 2.0 && r.3 > k.1 - 2.0 { hit = true } }
+        if hit { continue }
+        kept.push(r)
+        if r.0 < 0.0 || r.1 < 0.0 || r.0 > a.cam.vw || r.1 > a.cam.vh { continue }
+        at(mut v, "pl$i", r.0.to_f32(), r.1.to_f32()) { mut v =>
+            v.text("t", text, v.style(ui.Style { color: .Some(ui.Color.from_rgb(TEXT, 0.62)), font: f, rotation: (l.rot * std.f64.PI / 180.0).to_f32(), blocks_input: false }))
+        }
+    }
+}
+
+// A numbered stop of the quest route, above its marker.
+priv fn stop_no(mut v: ui.View<tnl.app.Msg>, a: tnl.app.App, key: str, x: f64, y: f64, text: str, color: str) {
+    let lx = x - 11.0
+    let ly = y - 28.0
+    if lx < 0.0 || ly < 0.0 || lx > a.cam.vw || ly > a.cam.vh { return }
+    at(mut v, key, lx.to_f32(), ly.to_f32()) { mut v =>
+        let st = v.style(ui.Style { radius: 11.0, border_w: 2.0, border: .Some(c(BG)), bg: .Some(hex(color, 1.0)), blocks_input: false })
+        v.row("c", ui.Box { w: .Fixed { pt: 22.0 }, h: .Fixed { pt: 22.0 }, align: .Center, justify: .Center, style: st }) { mut v =>
+            v.text("n", text, v.style(ui.Style { color: .Some(c(BG)), font: font(11.0, ui.FACE_BOLD), blocks_input: false }))
+        }
+    }
+}
+
+priv fn markers(mut v: ui.View<tnl.app.Msg>, a: tnl.app.App) {
+    let L = a.layers
+    let n: u64 = 0
+    if L[tnl.app.L_BOSSES] {
+        for b in a.data.bosses { let (x, y) = tnl.app.spx(a, b.pos.x, b.pos.z); badge(mut v, a, "m$n", "boss", x, y, 26.0, if tnl.app.on_floor(a, b.pos) { 1.0 } else { 0.32 }); n += 1 }
+    }
+    if L[tnl.app.L_LOCKS] {
+        for l in a.data.locks { let (x, y) = tnl.app.spx(a, l.pos.x, l.pos.z); badge(mut v, a, "m$n", "key", x, y, 23.0, if tnl.app.on_floor(a, l.pos) { 1.0 } else { 0.32 }); n += 1 }
+    }
+    if L[tnl.app.L_WEAPONS] {
+        for w in a.data.weapons { let (x, y) = tnl.app.spx(a, w.pos.x, w.pos.z); badge(mut v, a, "m$n", "weapon", x, y, 23.0, if tnl.app.on_floor(a, w.pos) { 1.0 } else { 0.32 }); n += 1 }
+    }
+    if L[tnl.app.L_SWITCHES] {
+        for s in a.data.switches { let (x, y) = tnl.app.spx(a, s.pos.x, s.pos.z); badge(mut v, a, "m$n", "switch", x, y, 23.0, if tnl.app.on_floor(a, s.pos) { 1.0 } else { 0.32 }); n += 1 }
+    }
+    if L[tnl.app.L_BTR] {
+        for b in a.data.btr {
+            let (x, y) = tnl.app.spx(a, b.pos.x, b.pos.z)
+            badge(mut v, a, "m$n", "btr", x, y, 26.0, 1.0)
+            tag_label(mut v, a, "t$n", x, y, 13.0, "BTR", b.name, "#9fb36a", 1.0)
+            n += 1
+        }
+    }
+    if L[tnl.app.L_TRANSITS] {
+        for t in a.data.transits {
+            let (x, y) = tnl.app.spx(a, t.pos.x, t.pos.z)
+            let op: f32 = if tnl.app.on_floor(a, t.pos) { 1.0 } else { 0.8 }
+            badge(mut v, a, "m$n", "transit", x, y, 32.0, op)
+            tag_label(mut v, a, "t$n", x, y, 14.0, "TRANSIT", t.name, "#a873ea", op)
+            n += 1
+        }
+    }
+    if L[tnl.app.L_EXTRACTS] {
+        for e in a.data.extracts {
+            if e.faction != "shared" && e.faction != a.faction { continue }
+            let (x, y) = tnl.app.spx(a, e.pos.x, e.pos.z)
+            let op: f32 = if tnl.app.on_floor(a, e.pos) { 1.0 } else { 0.8 }
+            badge(mut v, a, "m$n", "ex-${e.faction}", x, y, 34.0, op)
+            tag_label(mut v, a, "t$n", x, y, 15.0, match e.faction { "pmc" => "PMC", "scav" => "SCAV", _ => "CO-OP" }, e.name, tnl.app.faction_color(e.faction), op)
+            n += 1
+        }
+    }
+    if L[tnl.app.L_QUESTS] {
+        for m in a.q_marks {
+            let (x, y) = tnl.app.spx(a, m.p.x, m.p.z)
+            badge(mut v, a, "m$n", if m.zone < 0 { "quest-item" } else { "quest" }, x, y, 26.0, if tnl.app.on_floor(a, m.p) { 1.0 } else { 0.32 })
+            n += 1
+        }
+    }
+    if L[tnl.app.L_ROUTE] {
+        for i in 0..a.q_route.len() { let (x, y) = tnl.app.spx(a, a.q_route[i].p.x, a.q_route[i].p.z); stop_no(mut v, a, "rn$i", x, y, "${i + 1}", "#e2a93b") }
+        if a.q_exit >= 0 && a.q_route.len() > 0 {
+            let e = a.data.extracts[a.q_exit.to_u64()]
+            let (x, y) = tnl.app.spx(a, e.pos.x, e.pos.z)
+            stop_no(mut v, a, "rnx", x, y - 3.0, "⇥", "#73c24c")
+        }
+    }
+    for p in a.live.pins {
+        if p.map != a.key { continue }
+        let (x, y) = tnl.app.spx(a, p.x, p.z)
+        if !on_screen(a, x, y, 30.0) { continue }
+        let op: f32 = if tnl.pins.shown_here(a, p) { 1.0 } else { 0.32 }
+        place(mut v, "pin${p.id}", img(a, "pin${tnl.pins.color_ix(p.color)}"), x - 13.0, y - 24.0, 26.0, 26.0, op)
+        if p.label == "" || x < 0.0 || y < 26.0 || x > a.cam.vw || y > a.cam.vh { continue }
+        at(mut v, "pinl${p.id}", (x + 15.0).to_f32(), (y - 24.0).to_f32()) { mut v =>
+            let st = v.style(ui.Style { pad: ui.Insets.xy(6.0, 2.0), radius: 4.0, bg: .Some(ui.Color.from_rgb(0x0a0c09u32, 0.8)), opacity: op, blocks_input: false })
+            v.row("b", ui.Box { w: .Hug, h: .Hug, style: st }) { mut v => v.text("t", p.label, v.style(ui.Style { color: .Some(c(TEXT)), font: font(12.0, ui.FACE_SEMIBOLD), blocks_input: false })) }
+        }
+    }
+    // you
+    if a.live.player is .Some(p) {
+        if tnl.app.on_this_map(a) {
+            let (x, y) = tnl.app.spx(a, p.x, p.z)
+            let age = if a.now > p.ts { a.now - p.ts } else { 0 }
+            let op: f32 = if age > tnl.app.OLD_MS { 0.3 } else if age > tnl.app.STALE_MS { 0.55 } else { 1.0 }
+            let hdg: Option<f64> = if p.yaw is .Some(yw) { tnl.app.heading(a, p.x, p.z, yw) } else { .None }
+            if x > 17.0 && y > 17.0 && x < a.cam.vw - 17.0 && y < a.cam.vh - 17.0 {
+                at(mut v, "me", (x - 17.0).to_f32(), (y - 17.0).to_f32()) { mut v =>
+                    let st = v.style(ui.Style { opacity: op, blocks_input: false })
+                    v.image_styled("i", ui.Size { w: 34.0, h: 34.0 }, img(a, if hdg.is_some() { "arrow" } else { "dot" }), st)
+                }
+            }
+        }
+    }
+}
+
+// The popup sits above its marker, or below when there is more room there.
+priv fn popup(mut v: ui.View<tnl.app.Msg>, a: tnl.app.App) {
+    let .Some(p) = a.popup else { return }
+    let (sx, sy) = tnl.cam.to_screen(a.cam, p.wx, p.wy)
+    if !on_screen(a, sx, sy, 60.0) { return }
+    let w: f64 = if p.quest.is_some() { 320.0 } else { 260.0 }
+    let x = std.num.max(4.0, std.num.min(a.cam.vw - w - 4.0, sx - w / 2.0))
+    let above = sy > a.cam.vh * 0.45
+    let lift = if p.quest.is_some() { 32.0 } else if p.pin != "" { 28.0 } else { 20.0 } // clear of the marker and its route number
+    let room = (if above { sy - lift - 4.0 } else { a.cam.vh - sy - 24.0 }) - 8.0
+    if room < 60.0 { return }
+    let pad = ui.Insets { left: x.to_f32(), top: if above { 4.0 } else { (sy + 20.0).to_f32() }, right: 0.0, bottom: 0.0, specified: true }
+    let h: ui.Sizing = if above { .Fixed { pt: (sy - lift).to_f32() } } else { .Hug }
+    v.col("popup", ui.Box { w: .Fixed { pt: (x + w).to_f32() }, h, justify: if above { .End } else { .Start }, pad, style: v.style(ui.Style { blocks_input: false }) }) { mut v =>
+        let box = v.style(ui.Style { pad: ui.Insets.xy(12.0, 10.0), radius: 6.0, border_w: 1.0, border: .Some(c(LINE2)), bg: .Some(c(PANEL_SOLID)), shadow_blur: 28.0, shadow_dy: 8.0, shadow_alpha: 0.55, clip_children: true })
+        v.col("pp", ui.Box { w: .Fixed { pt: w.to_f32() }, h: .Hug, max_h: room.to_f32(), gap: 2.0, style: box }) { mut v =>
+            v.row("head", ui.Box { gap: 8.0, align: .Center, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 7.0, specified: true } }) { mut v =>
+                v.image("ic", ui.Size { w: 18.0, h: 18.0 }, img(a, if p.pin != "" { "pin${tnl.pins.color_ix(p.color)}" } else { "h-${p.icon}" }))
+                v.text_box("title", p.title, .Fill, .Hug, v.style(ui.Style { color: .Some(c(TEXT)), font: font(14.0, ui.FACE_SEMIBOLD) }))
+                v.text("x", "×", v.style(ui.Style { color: .Some(c(MUTED)), hover_color: .Some(c(KHAKI)), font: font(18.0, ui.FACE_REGULAR), pad: ui.Insets.xy(4.0, 0.0) }))
+                v.on_click(tnl.app.Msg.ClosePopup)
+            }
+            v.rect("hr", ui.Box { h: .Fixed { pt: 1.0 }, style: v.style(ui.Style { bg: .Some(c(LINE)) }) })
+            if p.text != "" { v.text_box("txt", p.text, .Fill, .Hug, v.style(ui.Style { color: .Some(c(TEXT2)), font: font(13.0, ui.FACE_REGULAR), pad: ui.Insets.xy(0.0, 4.0) })) }
+            if p.list.len() > 0 {
+                v.scroll("list", ui.Box { w: .Fill, h: .Hug, max_h: 220.0 }) { mut v =>
+                    for i in 0..p.list.len() {
+                        let r = p.list[i]
+                        v.row("i$i", ui.Box { gap: 10.0, align: .Center, pad: ui.Insets { left: 0.0, top: 3.0, right: 8.0, bottom: 3.0, specified: true } }) { mut v =>
+                            v.text_box("k", r.k, .Fill, .Hug, v.style(ui.Style { color: .Some(c(if r.v == "" { MUTED } else { TEXT })), font: font(13.0, ui.FACE_REGULAR) }))
+                            v.text("v", r.v, v.style(ui.Style { color: .Some(c(KHAKI)), font: mono(12.0) }))
+                        }
+                    }
+                }
+            }
+            if p.note != "" { v.text("note", p.note, v.style(ui.Style { color: .Some(c(MUTED)), font: font(11.0, ui.FACE_REGULAR) })) }
+            for i in 0..p.rows.len() {
+                let r = p.rows[i]
+                v.row("r$i", ui.Box { gap: 12.0, pad: ui.Insets.xy(0.0, 2.0) }) { mut v =>
+                    v.text("k", r.k, v.style(ui.Style { color: .Some(c(MUTED)), font: ui.Font { size_pt: 12.0, face: ui.FACE_REGULAR, explicit_face: true, letter_spacing: 0.7 } }))
+                    v.spacer("sp", .Fill, .Fixed { pt: 1.0 })
+                    v.text("v", r.v, v.style(ui.Style { color: .Some(c(TEXT)), font: if r.k == "Pos" { mono(12.0) } else { font(13.0, ui.FACE_MEDIUM) } }))
+                }
+            }
+            if p.quest is .Some(m) { tnl.qpanel.popup_extra(mut v, a, m) }
+            if p.pin != "" {
+                let st = v.style(ui.Style { radius: 4.0, border_w: 1.0, border: .Some(c(LINE2)), bg: .Some(c(RAISE2)), hover_bg: .Some(c(0x4a2320u32)), pad: ui.Insets.xy(10.0, 7.0) })
+                v.row("del", ui.Box { gap: 6.0, align: .Center, justify: .Center, style: st }) { mut v =>
+                    v.image("i", ui.Size { w: 15.0, h: 15.0 }, img(a, "w-clear"))
+                    v.text("t", "Delete pin", v.style(ui.Style { color: .Some(c(TEXT)), font: font(13.0, ui.FACE_MEDIUM) }))
+                }
+                v.on_click(tnl.app.Msg.PinDelete { id: p.pin.clone() })
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- HUD
+
+pub fn icon_btn(mut v: ui.View<tnl.app.Msg>, a: tnl.app.App, key: str, icon: str, size: f32, on: bool, move msg: tnl.app.Msg) {
+    let st = v.style(ui.Style {
+        pad: ui.Insets.all(if size >= 36.0 { 8.0 } else { 6.0 })
+        radius: 6.0
+        border_w: 1.0
+        bg: .Some(c(if on { OLIVE2 } else { RAISE }))
+        hover_bg: .Some(c(if on { OLIVE2 } else { RAISE2 }))
+        border: .Some(c(if on { OLIVE } else { LINE2 }))
+    })
+    v.zstack_box(ui.Box { w: .Fixed { pt: size }, h: .Fixed { pt: size }, style: st }) { mut v =>
+        let s = size - if size >= 36.0 { 16.0 } else { 12.0 }
+        v.image(key, ui.Size { w: s, h: s }, img(a, if on { "w-$icon" } else { "g-$icon" }))
+    }
+    v.on_click(move msg)
+}
+
+priv fn hud(mut v: ui.View<tnl.app.Msg>, a: tnl.app.App) {
+    let here = tnl.app.on_this_map(a)
+    let p = a.live.player
+    let hdg: Option<f64> = if p is .Some(pp) { if here { if pp.yaw is .Some(yw) { tnl.app.heading(a, pp.x, pp.z, yw) } else { .None } } else { .None } } else { .None }
+    let age = if p is .Some(pp) { if a.now > pp.ts { a.now - pp.ts } else { 0 } } else { 0 }
+    let stale = here && age > tnl.app.STALE_MS
+    let box = v.style(ui.Style { pad: ui.Insets.xy(10.0, 9.0), radius: 6.0, border_w: 1.0, border: .Some(c(LINE2)), bg: .Some(c(PANEL_SOLID)), shadow_blur: 28.0, shadow_dy: 8.0, shadow_alpha: 0.55 })
+    v.row("hud", ui.Box { w: .Hug, h: .Hug, gap: 10.0, align: .Center, style: box }) { mut v =>
+        // compass: N tick and the heading needle
+        v.zstack_box(ui.Box { w: .Fixed { pt: 58.0 }, h: .Fixed { pt: 58.0 } }) { mut v =>
+            v.canvas_static("cmp", ui.Size { w: 58.0, h: 58.0 }) { mut cx =>
+                cx.arc(pt(29.0, 29.0), 28.0, 0.0, 6.2832, ui.canvas.StrokeStyle { width: 1.5, ink: c(LINE2) })
+                for i in 0..8 {
+                    let ang = i.to_f64() * std.f64.PI / 4.0
+                    let (s, k) = (std.f64.sin(ang), std.f64.cos(ang))
+                    cx.line(pt(29.0 + s * 23.0, 29.0 - k * 23.0), pt(29.0 + s * 27.0, 29.0 - k * 27.0), ui.canvas.StrokeStyle { width: 1.0, ink: c(LINE2) })
+                }
+                let h = (hdg ?? 0.0) * std.f64.PI / 180.0
+                let (s, k) = (std.f64.sin(h), std.f64.cos(h))
+                let al: f32 = if here { 1.0 } else { 0.25 }
+                let tip = pt(29.0 + s * 18.0, 29.0 - k * 18.0)
+                let tail = pt(29.0 - s * 18.0, 29.0 + k * 18.0)
+                let l = pt(29.0 - k * 7.0, 29.0 - s * 7.0)
+                let r = pt(29.0 + k * 7.0, 29.0 + s * 7.0)
+                cx.tri_solid(tip, l, r, ui.Color.from_rgb(0xf4ecd2u32, al), 0u32)
+                cx.tri_solid(tail, l, r, ui.Color.from_rgb(LINE2, al), 0u32)
+            }
+            v.col("n", ui.Box { w: .Fill, h: .Hug, align: .Center, pad: ui.Insets { left: 0.0, top: 1.0, right: 0.0, bottom: 0.0, specified: true } }) { mut v =>
+                v.text("n", "N", v.style(ui.Style { color: .Some(c(KHAKI)), font: font(10.0, ui.FACE_BOLD) }))
+            }
+        }
+        v.col("main", ui.Box { w: .Hug, h: .Hug, gap: 4.0, min_w: 196.0 }) { mut v =>
+            v.row("title", ui.Box { w: .Hug, gap: 8.0, align: .End }) { mut v =>
+                let name = if p is .Some(pp) { if pp.name == "" { "You" } else { pp.name.clone() } } else { "No position yet" }
+                v.text("name", name, v.style(ui.Style { color: .Some(c(TEXT)), font: ui.Font { size_pt: 14.0, face: ui.FACE_BOLD, explicit_face: true, letter_spacing: 0.4 } }))
+                let key = if a.live.screenshot_keys is .Some(ks) { if ks.len() > 0 { tnl.logs.key_name(ks[0]) } else { "PrtScn" } } else { "PrtScn" }
+                let src = if p is .Some(pp) {
+                    if !here { "on ${if pp.map == "" { "?" } else { pp.map }}" } else if stale { "${ago(a.now, pp.ts)} · press $key" } else { pp.source.clone() }
+                } else { "press $key in raid" }
+                v.text("src", src, v.style(ui.Style { color: .Some(c(if stale { WARN } else { MUTED })), font: font(11.5, ui.FACE_REGULAR) }))
+            }
+            v.row("grid", ui.Box { w: .Hug, gap: 12.0 }) { mut v =>
+                let vals = if p is .Some(pp) { if here { [tnl.app.fmt(pp.x), tnl.app.fmt(pp.z), tnl.app.fmt(pp.y)] } else { ["—", "—", "—"] } } else { ["—", "—", "—"] }
+                let names = ["X", "Z", "H"]
+                for i in 0..3 {
+                    v.col("c$i", ui.Box { w: .Hug }) { mut v =>
+                        v.text("k", names[i], v.style(ui.Style { color: .Some(c(MUTED)), font: ui.Font { size_pt: 10.0, face: ui.FACE_REGULAR, explicit_face: true, letter_spacing: 1.4 } }))
+                        v.text("v", vals[i], v.style(ui.Style { color: .Some(c(if stale { TEXT2 } else { TEXT })), font: mono(13.5) }))
+                    }
+                }
+                v.col("hdg", ui.Box { w: .Hug }) { mut v =>
+                    v.text("k", "HDG", v.style(ui.Style { color: .Some(c(MUTED)), font: ui.Font { size_pt: 10.0, face: ui.FACE_REGULAR, explicit_face: true, letter_spacing: 1.4 } }))
+                    v.row("v", ui.Box { w: .Hug, gap: 4.0 }) { mut v =>
+                        let deg = if hdg is .Some(h) { let d = std.f64.round(h).to_i64() % 360; "${if d < 10 { "00" } else if d < 100 { "0" } else { "" }}$d°" } else { "—" }
+                        v.text("d", deg, v.style(ui.Style { color: .Some(c(TEXT)), font: mono(13.5) }))
+                        if hdg is .Some(h) { v.text("c", tnl.app.compass(h), v.style(ui.Style { color: .Some(c(KHAKI)), font: font(13.5, ui.FACE_BOLD) })) }
+                    }
+                }
+            }
+            v.row("floor", ui.Box { w: .Hug, gap: 5.0, align: .Center }) { mut v =>
+                v.image("fi", ui.Size { w: 13.0, h: 13.0 }, img(a, "k-floor"))
+                let fname = tnl.meta.floor_name(a.meta, a.floor)
+                v.text("f", "$fname${if a.floor_auto { " · auto" } else { "" }}", v.style(ui.Style { color: .Some(c(KHAKI)), font: font(12.0, ui.FACE_REGULAR) }))
+                if tnl.app.raid_left(a) is .Some(left) {
+                    let s = if left < 0 { 0 } else { left / 1000 }
+                    let col = if s <= 300 { BAD } else if s <= 600 { WARN } else { OK }
+                    v.spacer("sp", .Fixed { pt: 6.0 }, .Fixed { pt: 1.0 })
+                    v.image("ci", ui.Size { w: 13.0, h: 13.0 }, img(a, "k-clock"))
+                    let sec = s % 60
+                    v.text("t", "${s / 60}:${if sec < 10 { "0" } else { "" }}$sec", v.style(ui.Style { color: .Some(c(col)), font: mono(12.0) }))
+                }
+            }
+            if tnl.app.nearest_extract(a) is .Some((i, d)) {
+                let e = a.data.extracts[i]
+                let col = tnl.app.faction_color(e.faction)
+                let st = v.style(ui.Style { pad: ui.Insets.xy(8.0, 4.0), radius: 4.0, border_w: 1.0, border: .Some(hex(col, 0.6)), bg: .Some(c(RAISE)), hover_bg: .Some(c(RAISE2)) })
+                v.row("ext", ui.Box { w: .Fill, gap: 7.0, align: .Center, style: st }) { mut v =>
+                    v.image("ei", ui.Size { w: 14.0, h: 14.0 }, img(a, "k-extract"))
+                    v.text("n", e.name, v.style(ui.Style { color: .Some(hex(col, 1.0)), font: font(12.5, ui.FACE_SEMIBOLD) }))
+                    v.spacer("sp", .Fill, .Fixed { pt: 1.0 })
+                    v.text("d", "${std.f64.round(d).to_i64()} m", v.style(ui.Style { color: .Some(c(TEXT)), font: mono(12.0) }))
+                    // which way to go, on the map
+                    let way: Option<f64> = if p is .Some(pp) { tnl.app.bearing(a, pp.x, pp.z, e.pos.x, e.pos.z) } else { .None }
+                    v.canvas_static("ar", ui.Size { w: 14.0, h: 14.0 }) { mut cx =>
+                        let r = (way ?? 0.0) * std.f64.PI / 180.0
+                        let (s, k) = (std.f64.sin(r), std.f64.cos(r))
+                        let turn: Vec<(f64, f64)> = [(0.0, -6.0), (4.4, 5.2), (0.0, 2.6), (-4.4, 5.2)]
+                        let q: Vec<ui.canvas.Pt> = []
+                        for (x, y) in turn { q.push(pt(7.0 + x * k - y * s, 7.0 + x * s + y * k)) }
+                        cx.tri_solid(q[0], q[1], q[2], hex(col, 1.0), 0u32)
+                        cx.tri_solid(q[0], q[2], q[3], hex(col, 1.0), 0u32)
+                    }
+                }
+                v.on_click(tnl.app.Msg.NearestExtract)
+            }
+        }
+        v.col("act", ui.Box { w: .Hug, gap: 4.0 }) { mut v =>
+            icon_btn(mut v, a, "fo", "follow", 30.0, a.follow, tnl.app.Msg.Follow)
+            icon_btn(mut v, a, "tr", "trail", 30.0, a.show_trail, tnl.app.Msg.Trail)
+            icon_btn(mut v, a, "cl", "clear", 30.0, false, tnl.app.Msg.ClearTrail)
+            icon_btn(mut v, a, "br", "brief", 30.0, a.brief, tnl.app.Msg.Brief)
+        }
+    }
+}
+
+pub fn ago(now: u64, ts: u64) -> str {
+    if ts == 0 { return "—" }
+    let s = if now > ts { (now - ts) / 1000 } else { 0 }
+    if s < 60 { return "${s}s ago" }
+    let m = s / 60
+    if m < 60 { return "${m}m ago" }
+    let h = m / 60
+    if h < 48 { return "${h}h ago" }
+    "${h / 24}d ago"
+}
+
+// ---------------------------------------------------------------- the map area
+
+priv fn map_area(mut v: ui.View<tnl.app.Msg>, a: tnl.app.App, vw: f32, vh: f32) {
+    let dragging = a.down
+    v.zstack_box(ui.Box { w: .Fixed { pt: vw }, h: .Fixed { pt: vh }, style: v.style(ui.Style { bg: .Some(c(BG)), clip_children: true }) }) { mut v =>
+        // the whole map, low resolution, then the sharp image of the view when it is ready
+        let (bx0, by0) = tnl.cam.to_screen(a.cam, a.sx0, a.sy0)
+        let (bx1, by1) = tnl.cam.to_screen(a.cam, a.sx1, a.sy1)
+        if a.base_ready { place(mut v, "base", img(a, "base"), bx0, by0, bx1 - bx0, by1 - by0, 1.0) }
+        if a.view_ready {
+            let (wx0, wy0) = tnl.cam.to_world(a.view_cam, 0.0, 0.0)
+            let (wx1, wy1) = tnl.cam.to_world(a.view_cam, a.view_cam.vw, a.view_cam.vh)
+            let (x0, y0) = tnl.cam.to_screen(a.cam, wx0, wy0)
+            let (x1, y1) = tnl.cam.to_screen(a.cam, wx1, wy1)
+            place(mut v, "view", img(a, "view"), x0, y0, x1 - x0, y1 - y0, 1.0)
+        }
+        let probe = ui.canvas.Ctx.new(ui.Rect.new(0.0, 0.0, vw, vh), 0u64)
+        let pages = paint(mut probe, a, std.u64.MAX)
+        for pg in 0..pages {
+            v.canvas_static_styled("ov$pg", ui.Size { w: vw, h: vh }, v.style(ui.Style { blocks_input: false })) { mut cx => { let _ = paint(mut cx, a, pg) } }
+        }
+        if a.layers[tnl.app.L_LABELS] { place_labels(mut v, a) }
+        if a.loot_ready {
+            let (wx0, wy0) = tnl.cam.to_world(a.loot_cam, -tnl.loot.MARGIN, -tnl.loot.MARGIN)
+            let (wx1, wy1) = tnl.cam.to_world(a.loot_cam, a.loot_cam.vw + tnl.loot.MARGIN, a.loot_cam.vh + tnl.loot.MARGIN)
+            let (x0, y0) = tnl.cam.to_screen(a.cam, wx0, wy0)
+            let (x1, y1) = tnl.cam.to_screen(a.cam, wx1, wy1)
+            place(mut v, "loot", img(a, "loot"), x0, y0, x1 - x0, y1 - y0, 1.0)
+        }
+        markers(mut v, a)
+        popup(mut v, a)
+        // HUD, bottom-left; zoom, bottom-right
+        v.col("hudwrap", ui.Box { w: .Fill, h: .Fill, justify: .End, align: .Start, pad: ui.Insets.all(10.0), style: v.style(ui.Style { blocks_input: false }) }) { mut v => hud(mut v, a) }
+        v.col("zoomwrap", ui.Box { w: .Fill, h: .Fill, justify: .End, align: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: 10.0, bottom: 24.0, specified: true }, style: v.style(ui.Style { blocks_input: false }) }) { mut v =>
+            let st = v.style(ui.Style { radius: 6.0, border_w: 1.0, border: .Some(c(LINE2)), bg: .Some(panel_bg()), clip_children: true })
+            v.col("zoom", ui.Box { w: .Fixed { pt: 34.0 }, h: .Hug, style: st }) { mut v =>
+                let bs = v.style(ui.Style { color: .Some(c(TEXT)), hover_color: .Some(c(KHAKI)), hover_bg: .Some(c(RAISE2)), font: font(18.0, ui.FACE_BOLD), text_align: .Some(.Center) })
+                v.button_box("zi", "+", .Fill, .Fixed { pt: 34.0 }, bs, tnl.app.Msg.ZoomIn)
+                v.rect("hr", ui.Box { h: .Fixed { pt: 1.0 }, style: v.style(ui.Style { bg: .Some(c(LINE)) }) })
+                v.button_box("zo", "−", .Fill, .Fixed { pt: 34.0 }, bs, tnl.app.Msg.ZoomOut)
+            }
+            v.spacer("gap", .Fixed { pt: 1.0 }, .Fixed { pt: 8.0 })
+            let credit = "Map data & images: tarkov.dev (MIT) - map art by ${if a.meta.author == "" { "tarkov.dev contributors" } else { a.meta.author }} (CC BY-NC-SA 4.0)"
+            v.row("credit", ui.Box { w: .Hug, h: .Hug, style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(BG, 0.72)), pad: ui.Insets.xy(5.0, 1.0) }) }) { mut v => v.text("t", credit, v.style(ui.Style { color: .Some(c(MUTED)), font: font(10.0, ui.FACE_REGULAR) })) }
+        }
+        if a.brief {
+            v.col("briefwrap", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets { left: 0.0, top: 10.0, right: 0.0, bottom: 0.0, specified: true }, style: v.style(ui.Style { blocks_input: false }) }) { mut v => tnl.brief.draw(mut v, a, vh - 40.0) }
+        }
+        if a.toast != "" && a.now < a.toast_until {
+            v.col("toastwrap", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets { left: 0.0, top: 12.0, right: 0.0, bottom: 0.0, specified: true }, style: v.style(ui.Style { blocks_input: false }) }) { mut v =>
+                let st = v.style(ui.Style { pad: ui.Insets.xy(14.0, 9.0), radius: 6.0, border_w: 1.0, border: .Some(c(KHAKI_DIM)), bg: .Some(c(PANEL_SOLID)), shadow_blur: 28.0, shadow_dy: 8.0, shadow_alpha: 0.55, blocks_input: false })
+                v.row("toast", ui.Box { w: .Hug, h: .Hug, style: st }) { mut v => v.text("t", a.toast, v.style(ui.Style { color: .Some(c(TEXT)), font: font(13.0, ui.FACE_MEDIUM), blocks_input: false })) }
+            }
+        }
+    }
+    v.on_input() { move e =>
+        match e.kind {
+            .Wheel { dy, .. } => ui.Reply.Send(tnl.app.Msg.Wheel { x: e.x, y: e.y, dy }),
+            .Down { button: .Left, .. } => ui.Reply.Send(tnl.app.Msg.Down { x: e.x, y: e.y, right: false }),
+            .Down { button: .Right, .. } => ui.Reply.Send(tnl.app.Msg.Down { x: e.x, y: e.y, right: true }),
+            .Move => if dragging { ui.Reply.Send(tnl.app.Msg.Drag { x: e.x, y: e.y }) } else { ui.Reply.Pass },
+            .Up { .. } => ui.Reply.Send(tnl.app.Msg.Up { x: e.x, y: e.y }),
+            _ => ui.Reply.Pass,
+        }
+    }
+}
+
+// ---------------------------------------------------------------- top bar, menus, panel, status bar
+
+priv fn select_box(mut v: ui.View<tnl.app.Msg>, a: tnl.app.App, key: str, icon: str, text: str, min_w: f32, enabled: bool, move msg: tnl.app.Msg) {
+    let st = v.style(ui.Style { pad: ui.Insets { left: if icon == "" { 10.0 } else { 9.0 }, top: 0.0, right: 10.0, bottom: 0.0, specified: true }, radius: 6.0, border_w: 1.0, border: .Some(c(LINE2)), bg: .Some(c(RAISE)), hover_bg: .Some(c(RAISE2)), opacity: if enabled { 1.0 } else { 0.6 } })
+    v.row(key, ui.Box { w: .Hug, h: .Fixed { pt: 36.0 }, min_w, gap: 6.0, align: .Center, style: st }) { mut v =>
+        if icon != "" { v.image("i", ui.Size { w: 16.0, h: 16.0 }, img(a, "k-$icon")) }
+        v.text("t", text, v.style(ui.Style { color: .Some(c(TEXT)), font: ui.Font { size_pt: 14.0, face: ui.FACE_SEMIBOLD, explicit_face: true, letter_spacing: 0.3 } }))
+        v.spacer("sp", .Fill, .Fixed { pt: 1.0 })
+        v.text("ch", "▾", v.style(ui.Style { color: .Some(c(KHAKI)), font: font(12.0, ui.FACE_REGULAR) }))
+    }
+    if enabled { v.on_click(move msg) }
+}
+
+priv fn topbar(mut v: ui.View<tnl.app.Msg>, a: tnl.app.App, mut ids: Ids) {
+    let st = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(BG, 0.97)), pad: ui.Insets.xy(10.0, 0.0) })
+    v.row("top", ui.Box { h: .Fixed { pt: TOP_H }, gap: 10.0, align: .Center, style: st }) { mut v =>
+        v.row("brand", ui.Box { w: .Hug, gap: 7.0, align: .Center, pad: ui.Insets { left: 0.0, top: 0.0, right: 6.0, bottom: 0.0, specified: true } }) { mut v =>
+            v.image("mark", ui.Size { w: 20.0, h: 20.0 }, img(a, "brand"))
+            v.text("t", "TNL", v.style(ui.Style { color: .Some(c(KHAKI)), font: ui.Font { size_pt: 15.0, face: ui.FACE_BOLD, explicit_face: true, letter_spacing: 2.1 } }))
+            v.text("e", "/nav", v.style(ui.Style { color: .Some(c(MUTED)), font: ui.Font { size_pt: 15.0, face: ui.FACE_REGULAR, explicit_face: true, letter_spacing: 0.75 } }))
+        }
+        let name = if a.key == "" { "—" } else { tnl.app.map_name(a, a.key) }
+        select_box(mut v, a, "mapsel", "", name, 150.0, true, tnl.app.Msg.Menu { m: 1 })
+        let fname = tnl.meta.floor_name(a.meta, a.floor)
+        select_box(mut v, a, "floorsel", "floor", if a.floor_auto { "Auto · $fname" } else { fname }, 150.0, a.meta.floors.len() > 0, tnl.app.Msg.Menu { m: 2 })
+        v.spacer("sp", .Fill, .Fixed { pt: 1.0 })
+        let sst = v.style(ui.Style { pad: ui.Insets.xy(10.0, 0.0), radius: 6.0, border_w: 1.0, border: .Some(c(LINE2)), bg: .Some(c(RAISE)) })
+        v.row("search", ui.Box { w: .Fixed { pt: 460.0 }, h: .Fixed { pt: 36.0 }, gap: 8.0, align: .Center, style: sst }) { mut v =>
+            v.image("i", ui.Size { w: 16.0, h: 16.0 }, img(a, "g-search"))
+            let fs = v.style(ui.Style { color: .Some(c(if a.find == "" { MUTED } else { TEXT })), font: font(14.0, ui.FACE_REGULAR), caret_ink: .Some(c(KHAKI)) })
+            v.field("find", "Search extracts, keys, loot, quests…", a.find, ui.FieldSpec { h: .Fixed { pt: 34.0 }, font: .Some(font(14.0, ui.FACE_REGULAR)), style: fs }) { move s => tnl.app.Msg.Find { s } }
+            ids.search = v.last_id()
+        }
+        v.row("acts", ui.Box { w: .Hug, gap: 6.0 }) { mut v =>
+            icon_btn(mut v, a, "pl", "layers", 36.0, a.panel == 1 && !a.drawer, tnl.app.Msg.Panel { t: 1 })
+            v.zstack_box(ui.Box { w: .Fixed { pt: 36.0 }, h: .Fixed { pt: 36.0 } }) { mut v =>
+                icon_btn(mut v, a, "pq", "quests", 36.0, a.panel == 2 && !a.drawer, tnl.app.Msg.Panel { t: 2 })
+                let n = tnl.qpanel.active_here(a)
+                if n > 0 {
+                    v.row("bw", ui.Box { w: .Fill, h: .Hug, justify: .End, style: v.style(ui.Style { blocks_input: false }) }) { mut v =>
+                        let bst = v.style(ui.Style { radius: 8.0, bg: .Some(c(0xe8ac3cu32)), pad: ui.Insets.xy(5.0, 1.0), blocks_input: false })
+                        v.row("b", ui.Box { w: .Hug, h: .Hug, min_w: 16.0, justify: .Center, style: bst }) { mut v => v.text("n", "$n", v.style(ui.Style { color: .Some(c(0x1a1406u32)), font: font(10.0, ui.FACE_BOLD), blocks_input: false })) }
+                    }
+                }
+            }
+            icon_btn(mut v, a, "ps", "settings", 36.0, a.drawer, tnl.app.Msg.Panel { t: 5 })
+        }
+    }
+    v.rect("topline", ui.Box { h: .Fixed { pt: 1.0 }, style: v.style(ui.Style { bg: .Some(c(LINE)) }) })
+}
+
+priv fn menu_item(mut v: ui.View<tnl.app.Msg>, key: str, text: str, sel: bool, move msg: tnl.app.Msg) {
+    let st = v.style(ui.Style { pad: ui.Insets.xy(10.0, 7.0), radius: 4.0, bg: if sel { .Some(c(RAISE2)) } else { .None }, hover_bg: .Some(c(RAISE2)), color: .Some(c(if sel { KHAKI } else { TEXT })), font: font(14.0, if sel { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }) })
+    v.text_box(key, text, .Fill, .Hug, st)
+    v.on_click(move msg)
+}
+
+priv fn menus(mut v: ui.View<tnl.app.Msg>, a: tnl.app.App) {
+    if a.menu == 0 { return }
+    let brand_w: f32 = 10.0 + 20.0 + 7.0 + v.measure_text("TNL", ui.Font { size_pt: 15.0, face: ui.FACE_BOLD, explicit_face: true, letter_spacing: 2.1 }) + 7.0 + v.measure_text("/nav", ui.Font { size_pt: 15.0, face: ui.FACE_REGULAR, explicit_face: true }) + 6.0 + 10.0
+    let x: f32 = if a.menu == 1 { brand_w } else { brand_w + 160.0 + 10.0 }
+    at(mut v, "menu", x, TOP_H - 4.0) { mut v =>
+        let st = v.style(ui.Style { pad: ui.Insets.all(4.0), radius: 6.0, border_w: 1.0, border: .Some(c(LINE2)), bg: .Some(c(PANEL_SOLID)), shadow_blur: 28.0, shadow_dy: 8.0, shadow_alpha: 0.55 })
+        v.col("list", ui.Box { w: .Fixed { pt: 220.0 }, h: .Hug, gap: 1.0, style: st }) { mut v =>
+            if a.menu == 1 {
+                for i in 0..a.maps.len() { menu_item(mut v, "m$i", a.maps[i].1, a.maps[i].0 == a.key, tnl.app.Msg.PickMap { i }) }
+            } else {
+                menu_item(mut v, "fa", "Auto · ${tnl.meta.floor_name(a.meta, tnl.app.player_floor(a))}", a.floor_auto, tnl.app.Msg.PickFloor { i: -2 })
+                menu_item(mut v, "fg", "Ground", !a.floor_auto && a.floor < 0, tnl.app.Msg.PickFloor { i: -1 })
+                for i in 0..a.meta.floors.len() { menu_item(mut v, "f$i", a.meta.floors[i].name, !a.floor_auto && a.floor == i.to_i64(), tnl.app.Msg.PickFloor { i: i.to_i64() }) }
+            }
+        }
+    }
+}
+
+// What the search found, under its box.
+priv fn results(mut v: ui.View<tnl.app.Msg>, a: tnl.app.App, w: f32) {
+    if !a.find_open { return }
+    let me: Option<tnl.state.Player> = if tnl.app.on_this_map(a) { a.live.player.clone() } else { .None }
+    at(mut v, "find-list", w - 598.0, TOP_H - 2.0) { mut v =>
+        let st = v.style(ui.Style { pad: ui.Insets.all(4.0), radius: 6.0, border_w: 1.0, border: .Some(c(LINE2)), bg: .Some(c(PANEL_SOLID)), shadow_blur: 28.0, shadow_dy: 8.0, shadow_alpha: 0.55 })
+        v.scroll("rows", ui.Box { w: .Fixed { pt: 460.0 }, h: .Hug, max_h: 460.0, style: st }) { mut v =>
+            if a.hits.is_empty() { v.text("none", "No matches on this map", v.style(ui.Style { color: .Some(c(MUTED)), font: font(13.5, ui.FACE_REGULAR), pad: ui.Insets.xy(8.0, 7.0) })) }
+            for i in 0..a.hits.len() {
+                let h = a.hits[i]
+                let rs = v.style(ui.Style { radius: 4.0, bg: if i == a.hit { .Some(c(RAISE2)) } else { .None }, hover_bg: .Some(c(RAISE2)) })
+                v.row_ix(i, ui.Box { gap: 10.0, align: .Center, pad: ui.Insets.xy(8.0, 6.0), style: rs }) { mut v =>
+                    let own = if h.kind != "" { img(a, "c-${tnl.loot.icon_name(h.kind)}") } else { ui.ImageId.none() }
+                    v.image("i", ui.Size { w: 18.0, h: 18.0 }, if own.is_none() { img(a, "h-${h.icon}") } else { own })
+                    v.col("t", ui.Box { w: .Fill }) { mut v =>
+                        v.text("l", short(h.label, 58), v.style(ui.Style { color: .Some(c(TEXT)), font: font(13.5, ui.FACE_SEMIBOLD) }))
+                        v.text("s", short(h.sub, 66), v.style(ui.Style { color: .Some(c(MUTED)), font: font(12.0, ui.FACE_REGULAR) }))
+                    }
+                    if me is .Some(p) { v.text("d", "${std.f64.round(std.f64.hypot(h.p.x - p.x, h.p.z - p.z)).to_i64()}m", v.style(ui.Style { color: .Some(c(TEXT2)), font: mono(11.0) })) }
+                }
+                v.on_click(tnl.app.Msg.FindPick { i })
+            }
+        }
+    }
+    v.key(.Enter, ui.Mods {}, tnl.app.Msg.FindPick { i: a.hit })
+    v.key(.Down, ui.Mods {}, tnl.app.Msg.FindStep { down: true })
+    v.key(.Up, ui.Mods {}, tnl.app.Msg.FindStep { down: false })
+}
+
+// At most n bytes of a text, cut between letters.
+pub fn short(s: str, n: u64) -> str {
+    if s.len() <= n { return s.clone() }
+    let e = n
+    while e > 0 && !ui.utf8_is_lead(s.byte(e)) { e -= 1 }
+    "${s[0..e]}…"
+}
+
+priv fn toggle(mut v: ui.View<tnl.app.Msg>, key: str, on: bool) {
+    let st = v.style(ui.Style { radius: 9.5, border_w: 1.0, border: .Some(c(if on { OLIVE } else { LINE2 })), bg: .Some(c(if on { OLIVE2 } else { RAISE2 })), pad: ui.Insets.all(3.0) })
+    v.row(key, ui.Box { w: .Fixed { pt: 34.0 }, h: .Fixed { pt: 19.0 }, align: .Center, justify: if on { .End } else { .Start }, style: st }) { mut v =>
+        v.rect("k", ui.Box { w: .Fixed { pt: 13.0 }, h: .Fixed { pt: 13.0 }, style: v.style(ui.Style { radius: 6.5, bg: .Some(c(if on { 0xf1ecd0u32 } else { MUTED })) }) })
+    }
+}
+
+priv fn layer_count(a: tnl.app.App, i: u64) -> str {
+    let n: u64 = match i {
+        0 => (a.data.extracts.filter { e => e.faction == "shared" || e.faction == a.faction }).len(),
+        1 => a.data.transits.len(), 2 => a.data.spawns.len(), 3 => a.data.bosses.len(), 4 => a.data.hazards.len(),
+        5 => a.data.artillery.len(), 6 => a.data.btr.len(), 7 => a.data.locks.len(), 8 => tnl.loot.shown_count(a),
+        9 => a.data.loose.len(), 10 => a.data.weapons.len(), 11 => a.data.switches.len(), 12 => tnl.qpanel.active_here(a), 16 => a.meta.labels.len(),
+        _ => std.u64.MAX,
+    }
+    if n == std.u64.MAX { "" } else if i == tnl.app.L_QUESTS { "$n active" } else { "$n" }
+}
+
+priv fn panel(mut v: ui.View<tnl.app.Msg>, a: tnl.app.App, h: f32) {
+    let st = v.style(ui.Style { bg: .Some(panel_bg()) })
+    v.row("pw", ui.Box { w: .Fixed { pt: PANEL_W }, h: .Fixed { pt: h } }) { mut v =>
+        v.rect("pl", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fill, style: v.style(ui.Style { bg: .Some(c(LINE)) }) })
+        v.col("panel", ui.Box { w: .Fill, h: .Fill, style: st }) { mut v =>
+            v.row("tabs", ui.Box { h: .Hug, gap: 4.0, align: .End, pad: ui.Insets { left: 8.0, top: 8.0, right: 8.0, bottom: 0.0, specified: true } }) { mut v =>
+                if a.drawer {
+                    v.text("set", "SETTINGS", v.style(ui.Style { pad: ui.Insets { left: 6.0, top: 8.0, right: 14.0, bottom: 11.0, specified: true }, color: .Some(c(KHAKI)), font: ui.Font { size_pt: 13.0, face: ui.FACE_BOLD, explicit_face: true, letter_spacing: 2.0 } }))
+                }
+                let names = ["Layers", "Quests"]
+                for i in 0..(if a.drawer { 0u64 } else { 2u64 }) {
+                    let t = i + 1
+                    let sel = a.panel == t
+                    v.col("t$i", ui.Box { w: .Hug, h: .Hug }) { mut v =>
+                        v.text("x", names[i].upper(), v.style(ui.Style { pad: ui.Insets { left: 14.0, top: 8.0, right: 14.0, bottom: 9.0, specified: true }, color: .Some(c(if sel { KHAKI } else { MUTED })), hover_color: .Some(c(TEXT)), font: ui.Font { size_pt: 12.5, face: ui.FACE_SEMIBOLD, explicit_face: true, letter_spacing: 1.0 } }))
+                        v.rect("u", ui.Box { h: .Fixed { pt: 2.0 }, style: v.style(ui.Style { bg: if sel { .Some(c(KHAKI)) } else { .None } }) })
+                    }
+                    v.on_click(tnl.app.Msg.Tab { t })
+                }
+                v.spacer("sp", .Fill, .Fixed { pt: 1.0 })
+                v.col("cl", ui.Box { w: .Hug, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 6.0, specified: true } }) { mut v =>
+                    icon_btn(mut v, a, "close", "close", 28.0, false, tnl.app.Msg.Panel { t: if a.drawer { 5 } else { a.panel } })
+                }
+            }
+            v.rect("tl", ui.Box { h: .Fixed { pt: 1.0 }, style: v.style(ui.Style { bg: .Some(c(LINE)) }) })
+            v.scroll("body", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: 12.0, top: 10.0, right: 12.0, bottom: 16.0, specified: true } }) { mut v =>
+                if a.drawer { tnl.settings.tab(mut v, a) }
+                else if a.panel == 1 { layers_tab(mut v, a) }
+                else { tnl.qpanel.tab(mut v, a) }
+            }
+        }
+    }
+}
+
+priv fn layers_tab(mut v: ui.View<tnl.app.Msg>, a: tnl.app.App) {
+    v.col("head", ui.Box { gap: 2.0, pad: ui.Insets { left: 0.0, top: 4.0, right: 0.0, bottom: 6.0, specified: true } }) { mut v =>
+        v.text("h", "MAP LAYERS", v.style(ui.Style { color: .Some(c(MUTED)), font: ui.Font { size_pt: 11.5, face: ui.FACE_SEMIBOLD, explicit_face: true, letter_spacing: 1.6 } }))
+        v.text("hint", "Right-click the map to drop a pin", v.style(ui.Style { color: .Some(c(MUTED)), font: font(12.0, ui.FACE_REGULAR) }))
+    }
+    for i in 0..tnl.app.LAYERS {
+        let on = a.layers[i]
+        v.col("w$i", ui.Box { gap: 0.0 }) { mut v =>
+            v.row("r", ui.Box { gap: 10.0, align: .Center, pad: ui.Insets.xy(2.0, 9.0) }) { mut v =>
+                let ist = v.style(ui.Style { pad: ui.Insets.all(4.0), radius: 5.0, border_w: 1.5, border: .Some(hex(tnl.app.layer_color(i), 1.0)), bg: .Some(ui.Color.from_rgb(0u32, 0.35)), opacity: if on { 1.0 } else { 0.55 } })
+                v.zstack_box(ui.Box { w: .Fixed { pt: 26.0 }, h: .Fixed { pt: 26.0 }, style: ist }) { mut v =>
+                    v.image("i", ui.Size { w: 18.0, h: 18.0 }, img(a, "l$i"))
+                }
+                v.text("n", tnl.app.layer_name(i), v.style(ui.Style { color: .Some(c(TEXT)), font: font(14.0, ui.FACE_MEDIUM) }))
+                v.spacer("sp", .Fill, .Fixed { pt: 1.0 })
+                v.text("c", layer_count(a, i), v.style(ui.Style { color: .Some(c(MUTED)), font: mono(11.5) }))
+                toggle(mut v, "tg", on)
+            }
+            v.on_click(tnl.app.Msg.Layer { i })
+            if i == tnl.app.L_EXTRACTS {
+                v.row("legend", ui.Box { gap: 12.0, pad: ui.Insets { left: 38.0, top: 0.0, right: 0.0, bottom: 9.0, specified: true } }) { mut v =>
+                    for f in ["pmc", "scav", "shared"] {
+                        v.row(f, ui.Box { w: .Hug, gap: 5.0, align: .Center }) { mut v =>
+                            v.rect("sw", ui.Box { w: .Fixed { pt: 9.0 }, h: .Fixed { pt: 9.0 }, style: v.style(ui.Style { radius: 2.0, bg: .Some(hex(tnl.app.faction_color(f), 1.0)) }) })
+                            v.text("t", match f { "pmc" => "PMC", "scav" => "Scav", _ => "Shared" }, v.style(ui.Style { color: .Some(c(TEXT2)), font: font(12.0, ui.FACE_REGULAR) }))
+                        }
+                    }
+                }
+            }
+            if i == tnl.app.L_CONTAINERS && a.kinds.len() > 0 { kinds(mut v, a) }
+            v.rect("hr", ui.Box { h: .Fixed { pt: 1.0 }, style: v.style(ui.Style { bg: .Some(c(LINE)) }) })
+        }
+    }
+}
+
+// Which container types to show.
+priv fn kinds(mut v: ui.View<tnl.app.Msg>, a: tnl.app.App) {
+    v.col("kinds", ui.Box { gap: 1.0, pad: ui.Insets { left: 38.0, top: 0.0, right: 0.0, bottom: 10.0, specified: true } }) { mut v =>
+        v.row("sum", ui.Box { gap: 6.0, align: .Center, pad: ui.Insets.xy(0.0, 3.0), style: v.style(ui.Style { radius: 4.0, hover_bg: .Some(c(RAISE)) }) }) { mut v =>
+            v.text("a", if a.kinds_open { "▾" } else { "▸" }, v.style(ui.Style { color: .Some(c(KHAKI)), font: font(12.0, ui.FACE_REGULAR) }))
+            v.text("t", "Filter by type", v.style(ui.Style { color: .Some(c(TEXT2)), font: font(13.0, ui.FACE_REGULAR) }))
+            let on = (a.kinds.filter { k => tnl.loot.shown(a, k.kind) }).len()
+            v.text("n", "$on/${a.kinds.len()}", v.style(ui.Style { color: .Some(c(MUTED)), font: mono(11.5) }))
+        }
+        v.on_click(tnl.app.Msg.KindsOpen)
+        if a.kinds_open {
+            v.row("all", ui.Box { gap: 14.0, pad: ui.Insets.xy(0.0, 5.0) }) { mut v =>
+                let ls = v.style(ui.Style { color: .Some(c(KHAKI)), hover_color: .Some(c(TEXT)), font: font(12.5, ui.FACE_SEMIBOLD) })
+                v.text("all", "All", ls)
+                v.on_click(tnl.app.Msg.KindsAll { on: true })
+                v.text("none", "None", ls)
+                v.on_click(tnl.app.Msg.KindsAll { on: false })
+            }
+            for i in 0..a.kinds.len() {
+                let k = a.kinds[i]
+                let on = tnl.loot.shown(a, k.kind)
+                v.row_ix(i, ui.Box { gap: 8.0, align: .Center, pad: ui.Insets.xy(0.0, 4.0), style: v.style(ui.Style { radius: 4.0, hover_bg: .Some(c(RAISE)) }) }) { mut v =>
+                    tnl.qpanel.checkbox(mut v, a, on)
+                    let own = img(a, "c-${tnl.loot.icon_name(k.kind)}")
+                    v.image_styled("i", ui.Size { w: 18.0, h: 18.0 }, if own.is_none() { img(a, "h-container") } else { own }, v.style(ui.Style { opacity: if on { 1.0 } else { 0.4 } }))
+                    v.text_box("n", k.name, .Fill, .Hug, v.style(ui.Style { color: .Some(c(if on { TEXT } else { MUTED })), font: font(13.0, ui.FACE_REGULAR) }))
+                    v.text("c", "${k.n}", v.style(ui.Style { color: .Some(c(MUTED)), font: mono(11.0) }))
+                }
+                v.on_click(tnl.app.Msg.KindToggle { i })
+            }
+        }
+    }
+}
+
+priv fn dot_st(mut v: ui.View<tnl.app.Msg>, key: str, on: bool, label: str) {
+    v.row(key, ui.Box { w: .Hug, gap: 5.0, align: .Center, style: v.style(ui.Style { opacity: if on { 1.0 } else { 0.65 } }) }) { mut v =>
+        v.rect("d", ui.Box { w: .Fixed { pt: 7.0 }, h: .Fixed { pt: 7.0 }, style: v.style(ui.Style { radius: 3.5, bg: .Some(c(if on { OK } else { MUTED })), shadow_blur: if on { 6.0 } else { 0.0 }, shadow_alpha: if on { 0.8 } else { 0.0 } }) })
+        v.text("t", label, v.style(ui.Style { color: .Some(c(if on { TEXT2 } else { MUTED })), font: ui.Font { size_pt: 11.5, face: ui.FACE_REGULAR, explicit_face: true, letter_spacing: 0.35 } }))
+    }
+}
+
+priv fn statusbar(mut v: ui.View<tnl.app.Msg>, a: tnl.app.App) {
+    v.rect("sline", ui.Box { h: .Fixed { pt: 1.0 }, style: v.style(ui.Style { bg: .Some(c(LINE)) }) })
+    let st = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x0a0c09u32, 0.96)), pad: ui.Insets.xy(10.0, 0.0) })
+    v.row("status", ui.Box { h: .Fixed { pt: STATUS_H - 1.0 }, gap: 14.0, align: .Center, style: st }) { mut v =>
+        let muted = v.style(ui.Style { color: .Some(c(MUTED)), font: ui.Font { size_pt: 11.5, face: ui.FACE_REGULAR, explicit_face: true, letter_spacing: 0.35 } })
+        dot_st(mut v, "app", true, "native")
+        dot_st(mut v, "shots", a.shots.primed, "screens")
+        dot_st(mut v, "logs", a.watch.active, "logs")
+        let mode = if a.live.game_mode == "pve" { "PvE" } else { "PvP" }
+        v.text("mode", mode, v.style(ui.Style { pad: ui.Insets.xy(6.0, 0.0), radius: 3.0, border_w: 1.0, border: .Some(c(if mode == "PvE" { 0x2c4a66u32 } else { LINE2 })), color: .Some(c(if mode == "PvE" { 0x4f9be0u32 } else { TEXT2 })), font: ui.Font { size_pt: 11.0, face: ui.FACE_BOLD, explicit_face: true, letter_spacing: 1.1 } }))
+        let r = a.live.raid
+        if r.status != "" {
+            let mname = tnl.app.map_name(a, r.map)
+            v.text("raid", "RAID ${r.status.upper()}${if mname != "" { " · ${mname.upper()}" } else { "" }}", v.style(ui.Style { color: .Some(c(if r.status == "started" { OK } else { KHAKI })), font: ui.Font { size_pt: 11.5, face: ui.FACE_REGULAR, explicit_face: true, letter_spacing: 0.9 } }))
+        }
+        if a.live.screenshot_keys is .Some(ks) { if ks.is_empty() { v.text("key", "no screenshot key!", v.style(ui.Style { color: .Some(c(BAD)), font: font(11.5, ui.FACE_SEMIBOLD) })) } }
+        let gn = a.live.group.len()
+        if gn > 0 { v.text("grp", "group ${gn + 1}", muted) }
+        let ts = if a.live.player is .Some(p) { p.ts } else { 0 }
+        let stale = ts > 0 && a.now > ts + 120000
+        v.text("age", if ts > 0 { "pos ${ago(a.now, ts)}" } else { "no position" }, v.style(ui.Style { color: .Some(c(if stale { WARN } else { MUTED })), font: mono(11.0) }))
+        v.spacer("sp", .Fill, .Fixed { pt: 1.0 })
+        if a.status != "" { v.text("msg", a.status, muted) }
+    }
+}
+
+// ---------------------------------------------------------------- the window
+
+pub fn map_size(a: tnl.app.App, w: f32, h: f32) -> (f32, f32) {
+    let mw = if a.panel > 0 || a.drawer { w - PANEL_W } else { w }
+    (std.num.max(100.0, mw), std.num.max(100.0, h - TOP_H - 1.0 - STATUS_H))
+}
+
+pub fn draw(a: tnl.app.App, mut v: ui.View<tnl.app.Msg>, mut ids: Ids) {
+    let w = v.width()
+    let h = v.height()
+    let (mw, mh) = map_size(a, w, h)
+    v.zstack_box(ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, style: v.style(ui.Style { bg: .Some(c(BG)), font: font(14.0, ui.FACE_REGULAR) }) }) { mut v =>
+        v.col("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            topbar(mut v, a, mut ids)
+            v.row("mid", ui.Box { w: .Fill, h: .Fixed { pt: mh } }) { mut v =>
+                map_area(mut v, a, mw, mh)
+                if a.panel > 0 || a.drawer { panel(mut v, a, mh) }
+            }
+            statusbar(mut v, a)
+        }
+        menus(mut v, a)
+        results(mut v, a, w)
+        tnl.pins.dialog(mut v, a, w, h, mut ids)
+        v.key(.Escape, ui.Mods {}, tnl.app.Msg.Escape)
+        v.key(.Char { ch: 47 }, ui.Mods {}, tnl.app.Msg.FindFocus) // the / key
+    }
+}

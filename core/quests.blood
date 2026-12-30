@@ -1,0 +1,165 @@
+namespace tnl.quests
+
+// What the user follows: active quests, objectives done, and the sync with what the game log says.
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Store {
+    active: Map<str, bool> = Map.new() // task id
+    done: Map<str, bool> = Map.new() // objective id
+    manual: Map<str, u64> = Map.new() // task id -> when the user last changed it
+    synced: Map<str, u64> = Map.new() // task id -> the last game event applied
+}
+
+// A place of an objective on the shown map: zone = index in objective.zones, -1 for an item location.
+@derive(Copy)
+pub struct Loc { p: tnl.maps.P3, zone: i64 }
+
+// The game's map ids behind a map of the picker (day and night Factory are one map).
+pub fn map_ids(w: tnl.maps.World, key: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for m in w.maps { if m.key == key { out.push(m.id.clone()) } }
+    out
+}
+
+pub fn locations(o: tnl.tasks.Objective, ids: Vec<str>) -> Vec<Loc> {
+    let out: Vec<Loc> = []
+    for i in 0..o.zones.len() {
+        let z = o.zones[i]
+        if !ids.contains(z.map) { continue }
+        if z.pos is .Some(p) { add(mut out, p, i.to_i64()) }
+    }
+    for l in o.locs {
+        if !ids.contains(l.map) { continue }
+        for p in l.positions { add(mut out, p, -1) }
+    }
+    out
+}
+
+// Zones and item places are apart; the same kind at the same spot counts once.
+priv fn add(mut out: Vec<Loc>, p: tnl.maps.P3, zone: i64) {
+    for l in out { if (l.zone < 0) == (zone < 0) && std.f64.abs(l.p.x - p.x) < 0.05 && std.f64.abs(l.p.z - p.z) < 0.05 { return } }
+    out.push(Loc { p, zone })
+}
+
+priv fn touches(t: tnl.tasks.Task, ids: Vec<str>) -> bool {
+    if ids.contains(t.map) { return true }
+    for o in t.objectives {
+        for m in o.maps { if ids.contains(m) { return true } }
+        for z in o.zones { if ids.contains(z.map) { return true } }
+        for l in o.locs { if ids.contains(l.map) { return true } }
+    }
+    false
+}
+
+// The tasks that have something to do on a map, by level then name (indices into tasks.tasks).
+pub fn on_map(ts: tnl.tasks.Tasks, ids: Vec<str>) -> Vec<u64> {
+    let out: Vec<(u64, str, u64)> = []
+    for i in 0..ts.tasks.len() {
+        let t = ts.tasks[i]
+        if touches(t, ids) { out.push((t.min_level, t.name.lower(), i)) }
+    }
+    out.sort_by { a, b => if a.0 != b.0 { a.0.cmp(b.0) } else { a.1.cmp(b.1) } }
+    let r: Vec<u64> = []
+    for x in out { r.push(x.2) }
+    r
+}
+
+// Objective types a Scav raid can help with (items found in raid as a Scav count) or done outside a raid.
+pub fn scav_ok(kind: str) -> bool {
+    match kind { "giveItem" | "findItem" | "sellItem" | "buildWeapon" | "traderLevel" | "traderStanding" | "skill" | "playerLevel" | "taskStatus" => true, _ => false }
+}
+
+// "scav": every objective can be done with Scav loot; "mixed": the items can; "pmc": PMC only.
+pub fn side(t: tnl.tasks.Task) -> str {
+    let req: u64 = 0
+    let raid: u64 = 0
+    for o in t.objectives { if !o.optional { req += 1; if !scav_ok(o.kind) { raid += 1 } } }
+    if req == 0 { "pmc" } else if raid == 0 { "scav" } else if raid < req { "mixed" } else { "pmc" }
+}
+
+// Required objectives: (done, all).
+pub fn progress(s: Store, t: tnl.tasks.Task) -> (u64, u64) {
+    let all: u64 = 0
+    let done: u64 = 0
+    for o in t.objectives { if !o.optional { all += 1; if s.done.contains(o.id) { done += 1 } } }
+    (done, all)
+}
+
+pub fn set_active(mut s: Store, id: str, on: bool, now: u64) {
+    if on { s.active.insert(id.clone(), true) } else { let _ = s.active.remove(id) }
+    s.manual.insert(id.clone(), now)
+}
+
+pub fn set_done(mut s: Store, task: str, obj: str, on: bool, now: u64) {
+    if on { s.done.insert(obj.clone(), true) } else { let _ = s.done.remove(obj) }
+    s.manual.insert(task.clone(), now)
+}
+
+// Applies one status from the game log. A later change by the user wins. True when something changed.
+pub fn apply(mut s: Store, t: tnl.tasks.Task, status: str, ts: u64) -> bool {
+    if (s.synced.lookup(t.id) ?? 0) >= ts || (s.manual.lookup(t.id) ?? 0) >= ts { return false }
+    match status {
+        "started" => { s.active.insert(t.id.clone(), true) }
+        "completed" => {
+            for o in t.objectives { s.done.insert(o.id.clone(), true) }
+            let _ = s.active.remove(t.id)
+        }
+        "failed" => { let _ = s.active.remove(t.id) }
+        _ => return false,
+    }
+    s.synced.insert(t.id.clone(), ts)
+    true
+}
+
+pub struct Stop { task: u64, obj: u64, locs: Vec<Loc> }
+
+@derive(Copy)
+pub struct Step { task: u64, obj: u64, p: tnl.maps.P3 }
+
+// Nearest first, from the player (or from the first stop). Straight lines: walls are not known.
+pub fn route(stops: Vec<Stop>, me: Option<tnl.maps.P3>) -> Vec<Step> {
+    let out: Vec<Step> = []
+    let used = Vec.filled(stops.len(), false)
+    let cur = me
+    for _n in 0..stops.len() {
+        let best: Option<(u64, tnl.maps.P3, f64)> = .None
+        for i in 0..stops.len() {
+            if used[i] { continue }
+            for l in stops[i].locs {
+                let d = if cur is .Some(c) { std.f64.hypot(c.x - l.p.x, c.z - l.p.z) } else { 0.0 }
+                let better = if best is .Some(b) { d < b.2 } else { true }
+                if better { best = .Some((i, l.p, d)) }
+            }
+        }
+        let .Some(b) = best else { break }
+        used[b.0] = true
+        out.push(Step { task: stops[b.0].task, obj: stops[b.0].obj, p: b.1 })
+        cur = .Some(b.1)
+    }
+    out
+}
+
+priv fn spot(x: f64) -> Loc { Loc { p: tnl.maps.P3 { x }, zone: -1 } }
+
+test "quests: sync, user changes and route" {
+    let t = tnl.tasks.Task { id: "t", objectives: [tnl.tasks.Objective { id: "a", kind: "visit" }, tnl.tasks.Objective { id: "b", kind: "findItem" }, tnl.tasks.Objective { id: "c", kind: "visit", optional: true }] }
+    assert side(t) == "mixed"
+    let s = Store {}
+    assert apply(mut s, t, "started", 10)
+    assert !apply(mut s, t, "started", 10)
+    assert s.active.contains("t")
+    set_active(mut s, "t", false, 20)
+    assert !apply(mut s, t, "started", 15) // the user removed it after that event
+    assert !s.active.contains("t")
+    set_done(mut s, "t", "a", true, 21)
+    let (d, n) = progress(s, t)
+    assert d == 1 && n == 2
+    assert apply(mut s, t, "completed", 30)
+    assert s.done.contains("c")
+    let back = std.json.decode<Store>(std.json.encode(s)) catch { _ => Store {} }
+    assert back.done.len() == 3
+    let stops: Vec<Stop> = [Stop { task: 0, obj: 0, locs: [spot(50.0)] }, Stop { task: 1, obj: 0, locs: [spot(90.0), spot(10.0)] }]
+    let r = route(stops, .Some(tnl.maps.P3 {}))
+    assert r.len() == 2 && r[0].task == 1 && r[0].p.x == 10.0 && r[1].p.x == 50.0
+}

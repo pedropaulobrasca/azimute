@@ -1,0 +1,128 @@
+namespace tnl.tasks
+
+// Quests (json.tarkov.dev tasks.json) and traders, texts translated.
+
+pub struct QZone { map: str, pos: Option<tnl.maps.P3>, outline: Vec<tnl.maps.P3>, sx: f64, sz: f64 }
+
+pub struct QLoc { map: str, positions: Vec<tnl.maps.P3> }
+
+pub struct Objective {
+    id: str = ""
+    description: str = ""
+    kind: str = ""
+    optional: bool = false
+    maps: Vec<str> = []
+    zones: Vec<QZone> = []
+    locs: Vec<QLoc> = []
+    quest_item: str = ""
+    item: str = ""
+    items: Vec<str> = []
+    count: u64 = 1
+    fir: bool = false
+}
+
+pub struct Task {
+    id: str = ""
+    name: str = ""
+    normalized: str = ""
+    trader: str = ""
+    wiki: str = ""
+    min_level: u64 = 0
+    map: str = ""
+    kappa: bool = false
+    lightkeeper: bool = false
+    objectives: Vec<Objective> = []
+    prereqs: Vec<str> = []
+    keys: Vec<str> = []
+}
+
+pub struct Trader { id: str, name: str, normalized: str, image: str, levels: u64 }
+
+pub struct QuestItem { id: str, name: str, icon: str }
+
+pub struct Tasks {
+    tasks: Vec<Task> = []
+    traders: Map<str, Trader> = Map.new()
+    quest_items: Map<str, QuestItem> = Map.new()
+}
+
+priv fn idof(n: std.json.DocNode) -> str {
+    if n.is_object() { tnl.j.s(n, "id") } else { n.as_str() ?? "" }
+}
+
+priv fn p3(n: std.json.DocNode) -> tnl.maps.P3 { tnl.maps.P3 { x: tnl.j.f(n, "x", 0.0), y: tnl.j.f(n, "y", 0.0), z: tnl.j.f(n, "z", 0.0) } }
+
+pub fn parse_traders(text: [u8], d: Map<str, str>) -> Map<str, Trader> {
+    let out: Map<str, Trader> = Map.new()
+    let doc = std.json.Doc.parse_bytes(text) catch { _ => return out }
+    let .Some(data) = doc.root().get("data") else { return out }
+    let list = if data.get("traders") is .Some(t) { t } else { data }
+    tnl.j.each_value(list) { t =>
+        let id = tnl.j.s(t, "id")
+        if id == "" { return }
+        let lv: u64 = 0
+        tnl.j.each(t, "levels") { _ => lv += 1 }
+        out.insert(id.clone(), Trader { id, name: tnl.j.tr(d, tnl.j.s(t, "name")), normalized: tnl.j.s(t, "normalizedName"), image: tnl.j.s(t, "imageLink"), levels: if lv == 0 { 4 } else { lv } })
+    }
+    out
+}
+
+pub fn parse(text: [u8], d: Map<str, str>, traders: Map<str, Trader>) -> Tasks {
+    let out = Tasks { traders: traders.clone() }
+    let doc = std.json.Doc.parse_bytes(text) catch { _ => return out }
+    let .Some(data) = doc.root().get("data") else { return out }
+    if data.get("questItems") is .Some(qi) {
+        tnl.j.each_value(qi) { q =>
+            let id = tnl.j.s(q, "id")
+            out.quest_items.insert(id.clone(), QuestItem { id, name: tnl.j.tr(d, tnl.j.s(q, "name")), icon: tnl.j.s(q, "iconLink") })
+        }
+    }
+    let .Some(tasks) = data.get("tasks") else { return out }
+    tnl.j.each_value(tasks) { t =>
+        let task = Task {
+            id: tnl.j.s(t, "id")
+            name: tnl.j.tr(d, tnl.j.s(t, "name"))
+            normalized: tnl.j.s(t, "normalizedName")
+            wiki: tnl.j.s(t, "wikiLink")
+            min_level: tnl.j.u(t, "minPlayerLevel", 0)
+            kappa: tnl.j.b(t, "kappaRequired")
+            lightkeeper: tnl.j.b(t, "lightkeeperRequired")
+        }
+        if t.get("trader") is .Some(tr) { task.trader = idof(tr) }
+        if t.get("map") is .Some(m) { if !m.is_null() { task.map = idof(m) } }
+        tnl.j.each(t, "taskRequirements") { r => if r.get("task") is .Some(x) { task.prereqs.push(idof(x)) } }
+        tnl.j.each(t, "neededKeys") { k => tnl.j.each(k, "keys") { key => task.keys.push(idof(key)) } }
+        tnl.j.each(t, "objectives") { o =>
+            let ob = Objective {
+                id: tnl.j.s(o, "id")
+                description: tnl.j.tr(d, tnl.j.s(o, "description"))
+                kind: tnl.j.s(o, "type")
+                optional: tnl.j.b(o, "optional")
+                count: tnl.j.u(o, "count", 1)
+                fir: tnl.j.b(o, "foundInRaid")
+            }
+            tnl.j.each(o, "maps") { m => ob.maps.push(idof(m)) }
+            tnl.j.each(o, "zones") { z =>
+                let zp: Option<tnl.maps.P3> = if z.get("position") is .Some(p) { if p.is_null() { .None } else { .Some(p3(p)) } } else { .None }
+                let ol: Vec<tnl.maps.P3> = []
+                tnl.j.each(z, "outline") { p => ol.push(p3(p)) }
+                let sx = if z.get("size") is .Some(s) { tnl.j.f(s, "x", 0.0) } else { 0.0 }
+                let sz = if z.get("size") is .Some(s) { tnl.j.f(s, "z", 0.0) } else { 0.0 }
+                let zm = if z.get("map") is .Some(m) { idof(m) } else { "" }
+                ob.zones.push(QZone { map: zm, pos: zp, outline: ol, sx, sz })
+            }
+            tnl.j.each(o, "possibleLocations") { pl =>
+                let ps: Vec<tnl.maps.P3> = []
+                tnl.j.each(pl, "positions") { p => ps.push(p3(p)) }
+                let pm = if pl.get("map") is .Some(m) { idof(m) } else { "" }
+                ob.locs.push(QLoc { map: pm, positions: ps })
+            }
+            if o.get("questItem") is .Some(q) { if !q.is_null() { ob.quest_item = idof(q) } }
+            if o.get("item") is .Some(q) { if !q.is_null() { ob.item = idof(q) } }
+            tnl.j.each(o, "items") { i => ob.items.push(idof(i)) }
+            task.objectives.push(ob)
+        }
+        out.tasks.push(task)
+    }
+    out
+}

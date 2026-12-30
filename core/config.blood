@@ -1,0 +1,32 @@
+namespace tnl.config
+
+pub const FILE: str = "config.json"
+
+// config.json next to the program, the same keys the web version (v1) uses.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Config {
+    port: u64 = 7777
+    host: str = "0.0.0.0"
+    player_name: str = ""
+    screenshots_path: str = ""
+    logs_path: str = ""
+    delete_screenshots: bool = false
+    language: str = "en"
+    squad_host: str = ""
+}
+
+pub fn parse(text: str) -> Config {
+    std.json.decode<Config>(text) catch { _ => Config {} }
+}
+
+test "config keeps the v1 keys and defaults" {
+    let c = parse("{\"playerName\":\"Player1\",\"deleteScreenshots\":true,\"extra\":1}")
+    assert c.player_name == "Player1"
+    assert c.delete_screenshots
+    assert c.port == 7777
+    assert c.language == "en"
+    let back = std.json.encode(c)
+    assert back.contains("\"playerName\":\"Player1\"")
+    assert back.contains("\"squadHost\":\"\"")
+}

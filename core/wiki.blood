@@ -1,0 +1,159 @@
+namespace tnl.wiki
+
+// The "Guide" section of a quest's page on the Escape from Tarkov Wiki (fandom, CC BY-SA): text and pictures
+// in page order. Fetched only when the user opens a guide, kept a week in cache/wiki/.
+
+const API: str = "https://escapefromtarkov.fandom.com/api.php?action=parse&format=json&formatversion=2&redirects=1&prop=text&page="
+const PAGE: str = "https://escapefromtarkov.fandom.com/wiki/"
+const PICTURES: str = "https://static.wikia.nocookie.net/"
+const MAX_AGE_NS: i64 = 604800000000000
+
+// A paragraph (text) or a picture (src, full size, caption).
+@derive(std.Json)
+pub struct Block { text: str = "", src: str = "", full: str = "", cap: str = "" }
+
+@derive(std.Json)
+pub struct Guide { link: str = "", blocks: Vec<Block> = [], error: str = "" }
+
+priv fn at(s: str, needle: str, from: u64) -> Option<u64> { .Some(std.text.find_from(s, needle, from) catch { _ => return .None }) }
+
+// The text of an HTML fragment: no tags, entities decoded, white space collapsed.
+pub fn plain(h: str) -> str {
+    let out = ""
+    let i: u64 = 0
+    let n = h.len()
+    let gap = false
+    while i < n {
+        let c = h.byte(i)
+        if c == '<' {
+            let e = at(h, ">", i) ?? n - 1
+            if h[i..e].starts_with("<br") { gap = true }
+            i = e + 1
+            continue
+        }
+        if c == ' ' || c == '\n' || c == '\t' || c == '\r' { gap = true; i += 1; continue }
+        let piece = ""
+        if c == '&' {
+            let e = at(h, ";", i) ?? n
+            if e < n && e - i <= 8 {
+                let name = h[i + 1..e].clone()
+                piece = match name { "nbsp" => " ", "amp" => "&", "quot" => "\"", "lt" => "<", "gt" => ">", "apos" => "'", _ => "" }
+                if name.starts_with("#") && name.len() > 1 {
+                    let code = std.num.parse_u64(name[1..name.len()]) catch { _ => 0 }
+                    if code == 160 { piece = " " } else if code >= 32 && code < 55296 { piece = std.text.from_scalar(code.to_u32()) }
+                }
+                if piece != "" { i = e + 1 }
+            }
+            if piece == "" { piece = "&"; i += 1 }
+            if piece == " " { gap = true; continue }
+        } else {
+            let e = i + 1
+            while e < n && h.byte(e) != '<' && h.byte(e) != '&' && h.byte(e) > ' ' { e += 1 }
+            piece = h[i..e].clone()
+            i = e
+        }
+        if gap && out != "" { out.push(" ") }
+        gap = false
+        out.push(piece)
+    }
+    out
+}
+
+priv fn attr(tag: str, name: str) -> str {
+    let key = " $name=\""
+    let .Some(p) = at(tag, key, 0) else { return "" }
+    let s = p + key.len()
+    let e = at(tag, "\"", s) ?? tag.len()
+    tag[s..e].clone()
+}
+
+// Where the guide's section starts and ends in the page.
+priv fn section(html: str) -> str {
+    let i: u64 = 0
+    loop {
+        let .Some(h) = at(html, "<h2", i) else { return "" }
+        let end = at(html, "</h2>", h) ?? html.len()
+        let head = html[h..end].clone()
+        if head.contains("id=\"Guide\"") || head.contains("id=\"Walkthrough\"") {
+            return html[end..at(html, "<h2", end) ?? html.len()].clone()
+        }
+        i = end
+    }
+    ""
+}
+
+pub fn parse(html: str) -> Vec<Block> {
+    let out: Vec<Block> = []
+    let sec = section(html)
+    let i: u64 = 0
+    let n = sec.len()
+    while i < n {
+        let .Some(p) = at(sec, "<", i) else { break }
+        let gt = at(sec, ">", p) ?? n - 1
+        let tag = sec[p..gt + 1].clone()
+        i = gt + 1
+        if tag == "<p>" || tag == "<li>" {
+            let close = if tag == "<p>" { "</p>" } else { "</li>" }
+            let e = at(sec, close, i) ?? n
+            let raw = sec[i..e].clone()
+            if raw.contains("<img") || raw.contains("class=\"gallery") { continue } // its pictures come next
+            let t = plain(raw)
+            if t != "" { out.push(Block { text: t }) }
+            i = e
+        } else if tag.starts_with("<img ") {
+            let src = attr(tag, "src")
+            if !src.starts_with(PICTURES) { src = attr(tag, "data-src") }
+            let name = attr(tag, "data-image-name").lower()
+            let w = std.num.parse_u64(attr(tag, "width")) catch { _ => 0 }
+            if !src.starts_with(PICTURES) || name.ends_with("icon.png") || name.ends_with("icon.gif") || name.ends_with("icon.jpg") || (w > 0 && w < 120) { continue }
+            src = plain(src)
+            let full = src.clone()
+            if at(src, "/scale-to-width-down/", 0) is .Some(a) {
+                let e = a + 21
+                while e < src.len() && src.byte(e) >= '0' && src.byte(e) <= '9' { e += 1 }
+                full = "${src[0..a]}${src[e..src.len()]}"
+            }
+            let small = full.clone().replace("/revision/latest", "/revision/latest/scale-to-width-down/660")
+            out.push(Block { src: small, full, cap: plain(attr(tag, "alt")) })
+        } else if tag == "<div class=\"gallerytext\">" || tag.starts_with("<figcaption") {
+            let e = at(sec, if tag.starts_with("<div") { "</div>" } else { "</figcaption>" }, i) ?? n
+            let cap = plain(sec[i..e].clone())
+            if cap != "" && out.len() > 0 && out[out.len() - 1].src != "" { out[out.len() - 1].cap = cap }
+            i = e
+        }
+    }
+    out
+}
+
+pub fn load(id: str, link: str) -> Guide needs { http.Client, std.sys.Fs, std.sys.Clock } {
+    let out = Guide { link: link.clone() }
+    if !link.starts_with(PAGE) { return out }
+    let path = "cache/wiki/$id.json"
+    if tnl.data.age_ns(path) < MAX_AGE_NS {
+        let raw = std.sys.Fs.read_text(path) catch { _ => "" }
+        let g = std.json.decode<Guide>(raw) catch { _ => Guide {} }
+        if g.link != "" { return g }
+    }
+    let page = link[PAGE.len()..link.len()].clone().replace("&", "%26").replace("+", "%2B").replace("#", "%23")
+    let tmp = "cache/wiki/$id.page.json"
+    if !tnl.data.download("$API$page", tmp) { out.error = "wiki not reachable"; return out }
+    let raw = std.sys.Fs.read(tmp) catch { _ => [] }
+    std.sys.Fs.remove(tmp) catch { _ => {} }
+    let doc = std.json.Doc.parse_bytes(raw.view_of()) catch { _ => return Guide { link: link.clone(), error: "bad answer" } }
+    let html = if doc.root().get("parse") is .Some(p) { tnl.j.s(p, "text") } else { "" }
+    if html == "" { out.error = "page not found"; return out }
+    out.blocks = parse(html)
+    std.sys.Fs.write(path, std.bytes.of_str(std.json.encode(out))) catch { _ => {} }
+    out
+}
+
+test "wiki guide text and pictures" {
+    let html = "<h2><span class=\"x\" id=\"Rewards\">R</span></h2><p>no</p><h2><span id=\"Guide\">Guide</span></h2><p>Go to <b>Dorms</b>&#160;&amp; find\n it.</p><p><img alt=\"Room\" src=\"https://static.wikia.nocookie.net/a/b.png/revision/latest/scale-to-width-down/300?cb=1\" width=\"300\" /></p><div class=\"gallerytext\"><p>The room</p></div><img src=\"https://static.wikia.nocookie.net/i.png\" width=\"40\"><h2>x</h2><p>after</p>"
+    let b = parse(html)
+    assert b.len() == 2
+    assert b[0].text == "Go to Dorms & find it."
+    assert b[1].cap == "The room"
+    assert b[1].full == "https://static.wikia.nocookie.net/a/b.png/revision/latest?cb=1"
+    assert b[1].src == "https://static.wikia.nocookie.net/a/b.png/revision/latest/scale-to-width-down/660?cb=1"
+    assert parse("<h2>none</h2><p>a</p>").len() == 0
+}

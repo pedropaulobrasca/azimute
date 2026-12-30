@@ -1,0 +1,118 @@
+namespace tnl.brief
+
+// Raid brief: shown by itself while a raid loads and counts down. Bosses and their chances, the user's quests
+// on the map, their extracts and the transits.
+
+const FRESH_MS: u64 = 21600000 // a Goons sighting older than 6 h says nothing
+
+priv fn before(s: str) -> bool { s == "loading" || s == "matching" || s == "starting" }
+
+priv fn raid_key(r: tnl.live.Raid) -> str { if r.short_id == "" { r.map.clone() } else { r.short_id.clone() } }
+
+pub fn on_raid(mut a: tnl.app.App, r: tnl.live.Raid) {
+    if before(r.status) && !r.reconnect { if a.brief_closed != raid_key(r) { open(mut a) } }
+    else if r.status == "started" || r.status == "ended" { a.brief = false }
+}
+
+pub fn toggle(mut a: tnl.app.App) {
+    if a.brief { a.brief = false; a.brief_closed = raid_key(a.live.raid) } else { open(mut a) }
+}
+
+priv fn open(mut a: tnl.app.App) {
+    a.brief = true
+    if a.now < a.goons_ts + 300000 { return }
+    a.goons_ts = a.now
+    a.jobs.push(tnl.work.Job.Goons { mode: a.live.game_mode.clone() })
+}
+
+priv fn head(mut v: ui.View<tnl.app.Msg>, a: tnl.app.App, key: str, icon: str, title: str, n: str) {
+    v.row(key, ui.Box { gap: 6.0, align: .Center, pad: ui.Insets { left: 0.0, top: 8.0, right: 0.0, bottom: 5.0, specified: true } }) { mut v =>
+        v.image("i", ui.Size { w: 14.0, h: 14.0 }, tnl.draw.img(a, "h-$icon"))
+        v.text("t", title, v.style(ui.Style { color: .Some(tnl.draw.c(tnl.draw.KHAKI)), font: ui.Font { size_pt: 11.5, face: ui.FACE_BOLD, explicit_face: true, letter_spacing: 1.6 } }))
+        if n != "" { v.text("n", n, v.style(ui.Style { color: .Some(tnl.draw.c(tnl.draw.MUTED)), font: tnl.draw.mono(11.0) })) }
+    }
+}
+
+priv fn row(mut v: ui.View<tnl.app.Msg>, key: str, name: str, value: str, sub: str, hot: bool) {
+    v.col(key, ui.Box { gap: 1.0 }) { mut v =>
+        v.row("r", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            v.text("n", name, v.style(ui.Style { color: .Some(tnl.draw.c(if hot { tnl.draw.BAD } else { tnl.draw.TEXT })), font: tnl.draw.font(13.0, ui.FACE_BOLD) }))
+            if value != "" { v.text("v", value, v.style(ui.Style { color: .Some(tnl.draw.hex("#e45d50", 1.0)), font: tnl.draw.mono(12.5) })) }
+        }
+        if sub != "" { v.text_box("s", sub, .Fill, .Hug, v.style(ui.Style { color: .Some(tnl.draw.c(tnl.draw.MUTED)), font: tnl.draw.font(11.5, ui.FACE_REGULAR) })) }
+    }
+}
+
+priv fn way(mut v: ui.View<tnl.app.Msg>, key: str, name: str, color: str, tags: Vec<str>) {
+    v.row(key, ui.Box { gap: 8.0, align: .Center }) { mut v =>
+        v.rect("d", ui.Box { w: .Fixed { pt: 8.0 }, h: .Fixed { pt: 8.0 }, style: v.style(ui.Style { radius: 4.0, bg: .Some(tnl.draw.hex(color, 1.0)) }) })
+        v.text("n", name, v.style(ui.Style { color: .Some(tnl.draw.c(tnl.draw.TEXT)), font: tnl.draw.font(13.0, ui.FACE_REGULAR) }))
+        for i in 0..tags.len() {
+            v.row("t$i", ui.Box { w: .Hug, h: .Hug, style: v.style(ui.Style { radius: 3.0, border_w: 1.0, border: .Some(tnl.draw.c(tnl.draw.LINE2)), pad: ui.Insets.xy(4.0, 0.0) }) }) { mut v =>
+                v.text("t", tags[i], v.style(ui.Style { color: .Some(tnl.draw.c(tnl.draw.MUTED)), font: ui.Font { size_pt: 10.0, face: ui.FACE_REGULAR, explicit_face: true, letter_spacing: 1.0 } }))
+            }
+        }
+    }
+}
+
+priv fn none(mut v: ui.View<tnl.app.Msg>, key: str, text: str) {
+    v.text(key, text, v.style(ui.Style { color: .Some(tnl.draw.c(tnl.draw.MUTED)), font: tnl.draw.font(12.5, ui.FACE_REGULAR) }))
+}
+
+pub fn draw(mut v: ui.View<tnl.app.Msg>, a: tnl.app.App, max_h: f32) {
+    let r = a.live.raid
+    let key = if before(r.status) && r.map != "" { tnl.live.normalize_map(r.map) } else { a.key.clone() }
+    let .Some(d) = tnl.maps.find(a.game.world, key) else { return }
+    let st = v.style(ui.Style { radius: 6.0, border_w: 1.0, border: .Some(tnl.draw.c(tnl.draw.KHAKI_DIM)), bg: .Some(tnl.draw.c(tnl.draw.PANEL_SOLID)), shadow_blur: 28.0, shadow_dy: 8.0, shadow_alpha: 0.55, clip_children: true })
+    v.col("brief", ui.Box { w: .Fixed { pt: 400.0 }, h: .Hug, max_h, style: st }) { mut v =>
+        v.row("hd", ui.Box { gap: 8.0, align: .Start, pad: ui.Insets { left: 12.0, top: 10.0, right: 12.0, bottom: 8.0, specified: true } }) { mut v =>
+            v.col("t", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+                v.text("k", "RAID BRIEF", v.style(ui.Style { color: .Some(tnl.draw.c(tnl.draw.MUTED)), font: ui.Font { size_pt: 11.0, face: ui.FACE_SEMIBOLD, explicit_face: true, letter_spacing: 1.6 } }))
+                v.text("n", tnl.app.map_name(a, key), v.style(ui.Style { color: .Some(tnl.draw.c(tnl.draw.TEXT)), font: ui.Font { size_pt: 18.0, face: ui.FACE_BOLD, explicit_face: true, letter_spacing: 0.7 } }))
+                let min = if r.duration_min > 0 && before(r.status) { r.duration_min } else { d.raid_min }
+                let line = "${if min > 0 { "$min min · " } else { "" }}${if a.live.game_mode == "pve" { "PvE" } else { "PvP" }} · ${if a.faction == "scav" { "Scav" } else { "PMC" }}"
+                v.text("s", line, v.style(ui.Style { color: .Some(tnl.draw.c(tnl.draw.MUTED)), font: tnl.draw.font(12.0, ui.FACE_REGULAR) }))
+            }
+            tnl.draw.icon_btn(mut v, a, "x", "close", 28.0, false, tnl.app.Msg.Brief)
+        }
+        v.rect("hr", ui.Box { h: .Fixed { pt: 1.0 }, style: v.style(ui.Style { bg: .Some(tnl.draw.c(tnl.draw.LINE)) }) })
+        v.scroll("body", ui.Box { w: .Fill, h: .Hug, max_h: max_h - 76.0, gap: 4.0, pad: ui.Insets { left: 12.0, top: 4.0, right: 12.0, bottom: 12.0, specified: true } }) { mut v =>
+            head(mut v, a, "hb", "boss", "BOSSES", "")
+            let last: u64 = 0
+            let where_key = ""
+            let where_name = ""
+            for g in a.game.world.goons { if g.ts > last { last = g.ts; where_key = g.map.clone(); where_name = g.name.clone() } }
+            if last > 0 && a.now < last + FRESH_MS {
+                let here = tnl.live.normalize_map(where_key) == key
+                row(mut v, "goons", "Goons", if here { "HERE" } else { "seen" }, "last reported on $where_name ${tnl.draw.ago(a.now, last)}", here)
+            }
+            for i in 0..d.roster.len() {
+                let b = d.roster[i]
+                let parts: Vec<str> = []
+                for (n, ch) in b.places { parts.push("$n ${tnl.app.pct(ch)}") }
+                row(mut v, "b$i", b.name, tnl.app.pct(b.chance), std.text.join(parts, ", "), false)
+            }
+            if d.roster.is_empty() { none(mut v, "nob", "No boss on this map") }
+            let mine: Vec<u64> = []
+            if key == a.key { for ti in a.q_tasks { if a.q.active.contains(a.game.tasks.tasks[ti].id) { mine.push(ti) } } }
+            head(mut v, a, "hq", "quest", "YOUR QUESTS HERE", "${mine.len()}")
+            for ti in mine {
+                let t = a.game.tasks.tasks[ti]
+                row(mut v, "q$ti", t.name, "", if a.game.tasks.traders.get_view_str(t.trader) is .Some(tr) { tr.name.clone() } else { "" }, false)
+            }
+            if mine.is_empty() { none(mut v, "noq", "No active quest on this map") }
+            let n: u64 = 0
+            for e in d.extracts { if e.faction == "shared" || e.faction == a.faction { n += 1 } }
+            head(mut v, a, "he", "extract", "EXTRACTS", "$n")
+            for i in 0..d.extracts.len() {
+                let e = d.extracts[i]
+                if e.faction != "shared" && e.faction != a.faction { continue }
+                let tags: Vec<str> = []
+                if e.faction == "shared" { tags.push("CO-OP") }
+                if e.switch { tags.push("SWITCH") }
+                way(mut v, "e$i", e.name, tnl.app.faction_color(e.faction), tags)
+            }
+            for i in 0..d.transits.len() { way(mut v, "t$i", d.transits[i].name, "#a873ea", []) }
+        }
+    }
+}

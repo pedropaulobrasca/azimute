@@ -1,0 +1,41 @@
+namespace tnl.tools
+
+// Dev check: background jobs. blood run tnl.tools.main
+pub fn main() -> u8 {
+    provide { http.Client.Host, tnl.sound.Winmm } {
+        let jobs: std.sync.Channel<tnl.work.Job> = std.sync.Channel.new(0)
+        let out: std.sync.Channel<tnl.work.Done> = std.sync.Channel.new(0)
+        scope {
+            let w1 = fork { tnl.work.run(jobs, out) }
+            let w2 = fork { tnl.work.run(jobs, out) }
+            let w3 = fork { tnl.work.run(jobs, out) }
+            let w4 = fork { tnl.work.run(jobs, out) }
+            let t0 = std.perf.now_ns()
+            let n = 0u64
+            for x in 0..4 { for y in 0..4 { jobs.try_send(tnl.work.Job.Tile { url: "https://assets.tarkov.dev/maps/labyrinth/main/2/$x/$y.png" }); n += 1 } }
+            jobs.try_send(tnl.work.Job.Tile { url: "https://assets.tarkov.dev/maps/labs_v4/1st/3/3/3.png" })
+            jobs.try_send(tnl.work.Job.Guide { id: "test", link: "https://escapefromtarkov.fandom.com/wiki/Delivery_From_the_Past" })
+            n += 2
+            for k in 0..n {
+                let d = out.recv() catch { _ => break }
+                let ms = (std.perf.now_ns() - t0) / 1000000
+                match move d {
+                    tnl.work.Done.Tile { url, img } => std.sys.Stdio.eprintln("$ms ms tile $url ${img.w}x${img.h} ${img.px.len()}"),
+                    tnl.work.Done.Guide { id, guide } => {
+                        std.sys.Stdio.eprintln("$ms ms guide ${guide.error} ${guide.blocks.len()}")
+                        for b in guide.blocks { std.sys.Stdio.eprintln("  ${b.text} | ${b.src} | ${b.cap}") }
+                    }
+                    _ => (),
+                }
+            }
+            jobs.close()
+            w1.join_ok()
+            w2.join_ok()
+            w3.join_ok()
+            w4.join_ok()
+        }
+        jobs.release()
+        out.release()
+    }
+    0u8
+}

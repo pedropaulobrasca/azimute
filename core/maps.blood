@@ -1,0 +1,284 @@
+namespace tnl.maps
+
+// What tarkov.dev knows about each location (json.tarkov.dev maps.json, MIT), texts already translated.
+
+@derive(Copy)
+pub struct P3 { x: f64 = 0.0, y: f64 = 0.0, z: f64 = 0.0 }
+
+pub struct Extract { name: str, faction: str, pos: P3, outline: Vec<P3>, switch: bool }
+pub struct Transit { to: str = "", name: str, pos: P3, outline: Vec<P3> }
+pub struct Spawn { pos: P3, pmc: bool, all: bool, zone: str }
+pub struct Boss { name: str, chance: f64, loc: str, loc_chance: f64, escorts: str, pos: P3 }
+pub struct Hazard { name: str, kind: str, pos: Option<P3>, outline: Vec<P3> }
+pub struct Zone { pos: Option<P3>, outline: Vec<P3> }
+pub struct Btr { name: str, pos: P3 }
+pub struct Lock { kind: str, key: str, power: bool, pos: P3 }
+pub struct Container { kind: str, name: str, pos: P3 }
+pub struct Loose { items: Vec<str>, pos: P3 }
+pub struct Weapon { name: str, pos: P3 }
+pub struct Switch { name: str, kind: str, pos: P3 }
+
+pub struct Chance { name: str, chance: f64, places: Vec<(str, f64)> }
+
+pub struct MapData {
+    id: str = ""
+    name: str = ""
+    key: str = "" // normalizedName
+    name_id: str = ""
+    scene: str = ""
+    raid_min: u64 = 0
+    extracts: Vec<Extract> = []
+    transits: Vec<Transit> = []
+    spawns: Vec<Spawn> = []
+    bosses: Vec<Boss> = []
+    roster: Vec<Chance> = [] // who can spawn, likeliest first (also without known positions)
+    hazards: Vec<Hazard> = []
+    artillery: Vec<Zone> = []
+    btr: Vec<Btr> = []
+    locks: Vec<Lock> = []
+    containers: Vec<Container> = []
+    loose: Vec<Loose> = []
+    weapons: Vec<Weapon> = []
+    switches: Vec<Switch> = []
+}
+
+pub struct Goons { map: str, name: str, ts: u64 }
+
+pub struct World {
+    maps: Vec<MapData> = []
+    goons: Vec<Goons> = []
+}
+
+priv fn p3(n: std.json.DocNode) -> P3 { P3 { x: tnl.j.f(n, "x", 0.0), y: tnl.j.f(n, "y", 0.0), z: tnl.j.f(n, "z", 0.0) } }
+
+priv fn pos(n: std.json.DocNode) -> Option<P3> {
+    let .Some(p) = n.get("position") else { return .None }
+    if p.is_null() { return .None }
+    .Some(p3(p))
+}
+
+priv fn outline(n: std.json.DocNode) -> Vec<P3> {
+    let out: Vec<P3> = []
+    tnl.j.each(n, "outline") { p => out.push(p3(p)) }
+    out
+}
+
+// Only ASCII: the byte by byte helpers below leave translated text with accents as it is.
+priv fn plain(s: str) -> bool {
+    for i in 0..s.len() { if s.byte(i) >= 128 { return false } }
+    true
+}
+
+// Words split on - _ and spaces, each capitalized: "pc-block" -> "Pc Block" (titleCase of the web version).
+pub fn title_case(s: str) -> str {
+    if !plain(s) { return s.clone() }
+    let out = ""
+    let start = true
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if c == '_' || c == '-' || c == ' ' {
+            start = true
+            continue
+        }
+        if start && out.len() > 0 { out.push(" ") }
+        if start && c >= 'a' && c <= 'z' { out.push_byte(c - 32) } else { out.push_byte(c) }
+        start = false
+    }
+    out
+}
+
+// "ZoneScavBase" -> "Scav Base"
+pub fn zone_name(s: str) -> str {
+    if !plain(s) { return s.clone() }
+    let t = if s.starts_with("Zone") { s[4..s.len()].clone() } else { s.clone() }
+    let out = ""
+    for i in 0..t.len() {
+        let c = t.byte(i)
+        if i > 0 && c >= 'A' && c <= 'Z' && t.byte(i - 1) >= 'a' && t.byte(i - 1) <= 'z' { out.push(" ") }
+        out.push_byte(c)
+    }
+    title_case(out)
+}
+
+priv fn mob_name(mobs: Map<str, str>, id: str) -> str { mobs.lookup(id) ?? title_case(id) }
+
+// tarkov.dev's English text, then our own names for it in the chosen language (data/i18n).
+priv fn tl(d: Map<str, str>, local: Map<str, str>, s: str) -> str {
+    let t = tnl.j.tr(d, s)
+    local.lookup(t) ?? t
+}
+
+pub fn parse(text: [u8], d: Map<str, str>, local: Map<str, str>) -> World {
+    let w = World {}
+    let doc = std.json.Doc.parse_bytes(text) catch { _ => return w }
+    let root = doc.root()
+    let .Some(data) = root.get("data") else { return w }
+    let mobs: Map<str, str> = Map.new()
+    if data.get("mobs") is .Some(ms) {
+        tnl.j.each_value(ms) { m => mobs.insert(tnl.j.s(m, "id"), tl(d, local, tnl.j.s(m, "name"))) }
+    }
+    let cont: Map<str, (str, str)> = Map.new()
+    if data.get("lootContainers") is .Some(cs) {
+        tnl.j.each_value(cs) { c => cont.insert(tnl.j.s(c, "id"), (tl(d, local, tnl.j.s(c, "name")), tnl.j.s(c, "normalizedName"))) }
+    }
+    let weapons: Map<str, (str, str)> = Map.new()
+    if data.get("stationaryWeapons") is .Some(ws) {
+        tnl.j.each_value(ws) { x => weapons.insert(tnl.j.s(x, "id"), (tl(d, local, tnl.j.s(x, "name")), tl(d, local, tnl.j.s(x, "shortName")))) }
+    }
+    let .Some(maps) = data.get("maps") else { return w }
+    tnl.j.each_value(maps) { m =>
+        let md = MapData {
+            id: tnl.j.s(m, "id")
+            name: tl(d, local, tnl.j.s(m, "name"))
+            key: tnl.j.s(m, "normalizedName")
+            name_id: tnl.j.s(m, "nameId")
+            scene: tnl.j.s(m, "scenePath")
+            raid_min: tnl.j.u(m, "raidDuration", 0)
+        }
+        tnl.j.each(m, "extracts") { e =>
+            let .Some(p) = pos(e) else { return }
+            let fac = tnl.j.s(e, "faction")
+            let sw = false
+            tnl.j.each(e, "switches") { _ => sw = true }
+            md.extracts.push(Extract { name: tl(d, local, tnl.j.s(e, "name")), faction: if fac == "" { "shared" } else { fac }, pos: p, outline: outline(e), switch: sw })
+        }
+        tnl.j.each(m, "transits") { t =>
+            let .Some(p) = pos(t) else { return }
+            let name = tl(d, local, tnl.j.s(t, "description"))
+            md.transits.push(Transit { name: if name == "" || name.ends_with("_DESC") { "" } else { name }, to: tnl.j.s(t, "map"), pos: p, outline: outline(t) })
+        }
+        tnl.j.each(m, "spawns") { s =>
+            let .Some(p) = pos(s) else { return }
+            let cats = tnl.j.strs(s, "categories")
+            if !cats.contains("player") { return }
+            let sides = tnl.j.strs(s, "sides")
+            md.spawns.push(Spawn { pos: p, pmc: sides.contains("pmc") || sides.contains("all"), all: sides.contains("all"), zone: tnl.j.s(s, "zoneName") })
+        }
+        tnl.j.each(m, "bosses") { b =>
+            let name = mob_name(mobs, tnl.j.s(b, "mob"))
+            let chance = tnl.j.f(b, "spawnChance", 0.0)
+            let esc: Vec<str> = []
+            tnl.j.each(b, "escorts") { e =>
+                let lo: u64 = std.u64.MAX
+                let hi: u64 = 0
+                tnl.j.each(e, "amount") { a =>
+                    let c = tnl.j.u(a, "count", 0)
+                    lo = std.num.min(lo, c)
+                    hi = std.num.max(hi, c)
+                }
+                let n = mob_name(mobs, tnl.j.s(e, "mob"))
+                esc.push(if hi > 0 { "$n ×$lo–$hi" } else { n })
+            }
+            let escorts = std.text.join(esc, ", ")
+            let seen: Set<str> = Set.new()
+            let places: Vec<(str, f64)> = []
+            tnl.j.each(b, "spawnLocations") { loc =>
+                let lname = tl(d, local, tnl.j.s(loc, "name"))
+                let lch = tnl.j.f(loc, "chance", 0.0)
+                if lch > 0.0 { places.push((zone_name(lname), lch)) }
+                tnl.j.each(loc, "positions") { pp =>
+                    let p = p3(pp)
+                    let k = "${std.f64.round(p.x * 10.0)},${std.f64.round(p.z * 10.0)}"
+                    if seen.contains(k) { return }
+                    seen.insert(k)
+                    md.bosses.push(Boss { name: name.clone(), chance, loc: lname.clone(), loc_chance: lch, escorts: escorts.clone(), pos: p })
+                }
+            }
+            places.sort_by { x, y => y.1.cmp(x.1) }
+            if chance > 0.0 { md.roster.push(Chance { name: name.clone(), chance, places }) }
+        }
+        md.roster.sort_by { x, y => y.chance.cmp(x.chance) }
+        tnl.j.each(m, "hazards") { h =>
+            let raw = tnl.j.s(h, "name")
+            let base = if raw == "" { tnl.j.s(h, "hazardType") } else { raw }
+            let name = title_case(if base.starts_with("DamageType_") { base[11..base.len()].clone() } else { base })
+            let o = outline(h)
+            let p = pos(h)
+            if o.len() <= 2 && p.is_none() { return }
+            md.hazards.push(Hazard { name: if name == "" { "Hazard" } else { name }, kind: tnl.j.s(h, "hazardType"), pos: p, outline: o })
+        }
+        if m.get("artillery") is .Some(art) {
+            tnl.j.each(art, "zones") { z =>
+                let o = outline(z)
+                if o.len() > 2 { md.artillery.push(Zone { pos: pos(z), outline: o }) }
+            }
+        }
+        tnl.j.each(m, "btrStops") { b =>
+            if !tnl.j.has(b, "x") { return }
+            let name = tl(d, local, tnl.j.s(b, "name"))
+            md.btr.push(Btr { name: if name == "" || name.contains("/") { "BTR stop" } else { name }, pos: p3(b) })
+        }
+        tnl.j.each(m, "locks") { l =>
+            let .Some(p) = pos(l) else { return }
+            md.locks.push(Lock { kind: tnl.j.s(l, "lockType"), key: tnl.j.s(l, "key"), power: tnl.j.b(l, "needsPower"), pos: p })
+        }
+        tnl.j.each(m, "lootContainers") { c =>
+            let .Some(p) = pos(c) else { return }
+            let (name, kind) = cont.lookup(tnl.j.s(c, "lootContainer")) ?? ("", "unknown")
+            md.containers.push(Container { kind: kind.clone(), name: if name == "" { title_case(kind) } else { name }, pos: p })
+        }
+        tnl.j.each(m, "lootLoose") { l =>
+            let .Some(p) = pos(l) else { return }
+            md.loose.push(Loose { items: tnl.j.strs(l, "items"), pos: p })
+        }
+        tnl.j.each(m, "stationaryWeapons") { x =>
+            let .Some(p) = pos(x) else { return }
+            let (name, short) = weapons.lookup(tnl.j.s(x, "stationaryWeapon")) ?? ("", "")
+            md.weapons.push(Weapon { name: if name != "" { name } else if short != "" { short } else { "Stationary weapon" }, pos: p })
+        }
+        tnl.j.each(m, "switches") { s =>
+            let .Some(p) = pos(s) else { return }
+            md.switches.push(Switch { name: pretty_switch(tnl.j.s(s, "name")), kind: tnl.j.s(s, "switchType"), pos: p })
+        }
+        w.maps.push(md)
+    }
+    // new transits have no text yet: name them after the map they lead to
+    let ids: Map<str, str> = Map.new()
+    for md in w.maps { ids.insert(md.id.clone(), md.name.clone()) }
+    for i in 0..w.maps.len() {
+        for k in 0..w.maps[i].transits.len() {
+            if w.maps[i].transits[k].name != "" { continue }
+            w.maps[i].transits[k].name = if ids.lookup(w.maps[i].transits[k].to) is .Some(n) { "→ $n" } else { "Transit" }
+        }
+    }
+    if data.get("goonReports") is .Some(gr) {
+        tnl.j.each_elem(gr) { g =>
+            let mid = if g.get("map") is .Some(mm) { if mm.is_object() { tnl.j.s(mm, "id") } else { mm.as_str() ?? "" } } else { "" }
+            let ts = tnl.j.u(g, "timestamp", 0)
+            let ts2 = if ts == 0 { std.num.parse_u64(tnl.j.s(g, "timestamp")) ?? 0 } else { ts }
+            for md in w.maps { if md.id == mid { w.goons.push(Goons { map: md.key.clone(), name: md.name.clone(), ts: ts2 }) } }
+        }
+    }
+    w
+}
+
+// "switch_custom_DesignStuff_00034_reserve_electric_switcher_lever" -> "Reserve Electric Switcher Lever"
+pub fn pretty_switch(name: str) -> str {
+    if name == "" { return "Switch" }
+    if name.contains(" ") || !(name.starts_with("switch_") || name.contains("_")) { return name.clone() }
+    let s = if name.starts_with("switch_") { name[7..name.len()].clone() } else { name.clone() }
+    let words: Vec<str> = []
+    for part in s.split("_") {
+        if part == "" || part == "custom" || part == "DesignStuff" { continue }
+        let digits = true
+        for i in 0..part.len() { if !(part.byte(i) >= '0' && part.byte(i) <= '9') { digits = false } }
+        if digits && part.len() >= 3 { continue }
+        words.push(part.clone())
+    }
+    let t = title_case(std.text.join(words, " "))
+    if t == "" { "Switch" } else { t }
+}
+
+pub fn find(w: World, key: str) -> Option<view MapData> {
+    for i in 0..w.maps.len() { if w.maps[i].key == key { return w.maps.get_view(i) } }
+    .None
+}
+
+test "names" {
+    assert title_case("bossKilla") == "BossKilla"
+    assert title_case("__a  b") == "A B"
+    assert title_case("pc-block") == "Pc Block"
+    assert zone_name("Dormitórios") == "Dormitórios"
+    assert zone_name("ZoneScavBase") == "Scav Base"
+    assert pretty_switch("switch_custom_DesignStuff_00034_reserve_electric_switcher_lever") == "Reserve Electric Switcher Lever"
+}

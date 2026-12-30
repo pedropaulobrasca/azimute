@@ -1,0 +1,36 @@
+namespace tnl.prefs
+
+// How the user left the window (cache/ui.json): layers, side, panel, followed quests, hidden loot types.
+
+const FILE: str = "cache/ui.json"
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Prefs {
+    layers: Vec<bool> = []
+    faction: str = "pmc"
+    follow: bool = false
+    trail: bool = true
+    panel: u64 = 1
+    quests: tnl.quests.Store = tnl.quests.Store {}
+    hidden_containers: Vec<str> = []
+    types_open: bool = false
+    auto_sync: bool = true
+    sounds: bool = false
+}
+
+pub fn load() -> Prefs needs { std.sys.Fs } {
+    let raw = std.sys.Fs.read_text(FILE) catch { _ => return Prefs {} }
+    std.json.decode<Prefs>(raw) catch { _ => Prefs {} }
+}
+
+pub fn save(p: Prefs) needs { std.sys.Fs } {
+    std.sys.Fs.make_dir_all("cache") catch { _ => {} }
+    let text = std.json.encode(p)
+    std.sys.Fs.write_atomic(FILE, std.bytes.of_str(text).view_of()) catch { _ => {} }
+}
+
+test "a file of an older version keeps the defaults of new settings" {
+    let p = std.json.decode<Prefs>("{\"faction\":\"scav\",\"panel\":2}") catch { _ => Prefs {} }
+    assert p.faction == "scav" && p.auto_sync && !p.sounds && p.hidden_containers.is_empty()
+}

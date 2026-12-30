@@ -1,0 +1,226 @@
+namespace tnl.meta
+
+// Map calibration (tarkov.dev's maps.json, MIT): projection, base image, floors and place names.
+
+@derive(Copy)
+pub struct Rect { x1: f64 = 0.0, z1: f64 = 0.0, x2: f64 = 0.0, z2: f64 = 0.0 }
+
+pub struct Extent { has_h: bool = false, h0: f64 = 0.0, h1: f64 = 0.0, boxes: Vec<Rect> = [] }
+
+pub struct Floor { name: str = "", svg_layer: str = "", tile_path: str = "", extents: Vec<Extent> = [] }
+
+pub struct Label { x: f64 = 0.0, z: f64 = 0.0, y: Option<f64> = .None, text: str = "", size: f64 = 100.0, rot: f64 = 0.0 }
+
+pub struct Meta {
+    key: str = ""
+    svg_path: str = ""
+    svg_layer: str = ""
+    tile_path: str = ""
+    tile_size: f64 = 256.0
+    min_zoom: f64 = 1.0
+    max_zoom: f64 = 6.0
+    t0: f64 = 1.0
+    t1: f64 = 0.0
+    t2: f64 = 1.0
+    t3: f64 = 0.0
+    rot: f64 = 0.0
+    bounds: Rect = Rect {}
+    svg_bounds: Rect = Rect {}
+    has_height: bool = false
+    h0: f64 = -1000000.0
+    h1: f64 = 1000000.0
+    floors: Vec<Floor> = []
+    labels: Vec<Label> = []
+    author: str = ""
+    author_link: str = ""
+}
+
+// World pixel (Leaflet zoom 0) of a game position, the CRS of the web version (SPEC.md).
+@derive(Copy)
+pub struct Px { x: f64, y: f64 }
+
+pub fn project(m: Meta, x: f64, z: f64) -> Px {
+    let a = m.rot * std.f64.PI / 180.0
+    let c = std.f64.cos(a)
+    let s = std.f64.sin(a)
+    // applyRotation on latLng [z, x], then LonLat (point = [lng, lat]) and the transformation
+    let lat = x * s + z * c
+    let lng = x * c - z * s
+    Px { x: m.t0 * lng + m.t1, y: -m.t2 * lat + m.t3 }
+}
+
+// The inverse: world pixel -> game x, z.
+pub fn unproject(m: Meta, p: Px) -> (f64, f64) {
+    let lng = (p.x - m.t1) / m.t0
+    let lat = (p.y - m.t3) / -m.t2
+    let a = -m.rot * std.f64.PI / 180.0
+    let c = std.f64.cos(a)
+    let s = std.f64.sin(a)
+    // applyRotation(latLng(lat, lng), -rot) gives latLng(z, x)
+    let z = lng * s + lat * c
+    let x = lng * c - lat * s
+    (x, z)
+}
+
+// Pixel box (min/max) of game bounds.
+pub fn pixel_box(m: Meta, r: Rect) -> (Px, Px) {
+    let a = project(m, r.x1, r.z1)
+    let b = project(m, r.x2, r.z2)
+    let c = project(m, r.x1, r.z2)
+    let d = project(m, r.x2, r.z1)
+    let x0 = std.num.min(std.num.min(a.x, b.x), std.num.min(c.x, d.x))
+    let x1 = std.num.max(std.num.max(a.x, b.x), std.num.max(c.x, d.x))
+    let y0 = std.num.min(std.num.min(a.y, b.y), std.num.min(c.y, d.y))
+    let y1 = std.num.max(std.num.max(a.y, b.y), std.num.max(c.y, d.y))
+    (Px { x: x0, y: y0 }, Px { x: x1, y: y1 })
+}
+
+priv fn in_rect(r: Rect, x: f64, z: f64) -> bool {
+    std.num.min(r.x1, r.x2) <= x && x <= std.num.max(r.x1, r.x2) && std.num.min(r.z1, r.z2) <= z && z <= std.num.max(r.z1, r.z2)
+}
+
+priv fn extent_has(e: Extent, x: f64, y: f64, z: f64) -> bool {
+    if e.has_h && !(y >= e.h0 && y < e.h1) { return false }
+    if e.boxes.is_empty() { return true }
+    for r in e.boxes { if in_rect(r, x, z) { return true } }
+    false
+}
+
+// Index of the floor holding a position, or -1 for the ground floor.
+pub fn floor_of(m: Meta, x: f64, y: f64, z: f64) -> i64 {
+    for i in 0..m.floors.len() {
+        for e in m.floors[i].extents { if extent_has(e, x, y, z) { return i.to_i64() } }
+    }
+    -1
+}
+
+// A height that counts as the given floor (for things placed by hand), when the floor has one.
+pub fn floor_height(m: Meta, i: i64) -> Option<f64> {
+    if i < 0 || i.to_u64() >= m.floors.len() { return .None }
+    let f = m.floors[i.to_u64()]
+    if f.extents.is_empty() || !f.extents[0].has_h { return .None }
+    let e = f.extents[0]
+    if e.h0 < -1000.0 { return .Some(e.h1 - 1.0) }
+    if e.h1 > 1000.0 { return .Some(e.h0 + 1.0) }
+    .Some((e.h0 + e.h1) / 2.0)
+}
+
+pub fn floor_name(m: Meta, i: i64) -> str {
+    if i < 0 { return "Ground" }
+    let k = i.to_u64()
+    if k < m.floors.len() { m.floors[k].name.clone() } else { "Floor ${i + 1}" }
+}
+
+// ---------------------------------------------------------------- parsing
+
+priv fn rect_of(n: std.json.DocNode) -> Rect {
+    // [[x1, z1], [x2, z2]]
+    let a = n.at(0)
+    let b = n.at(1)
+    if a is .Some(p) {
+        if b is .Some(q) {
+            return Rect {
+                x1: (p.at(0) ?? n).as_f64() ?? 0.0
+                z1: (p.at(1) ?? n).as_f64() ?? 0.0
+                x2: (q.at(0) ?? n).as_f64() ?? 0.0
+                z2: (q.at(1) ?? n).as_f64() ?? 0.0
+            }
+        }
+    }
+    Rect {}
+}
+
+priv fn parse_one(n: std.json.DocNode) -> Meta {
+    let m = Meta {
+        key: tnl.j.s(n, "normalizedName")
+        svg_path: tnl.j.s(n, "svgPath")
+        svg_layer: tnl.j.s(n, "svgLayer")
+        tile_path: tnl.j.s(n, "tilePath")
+        tile_size: tnl.j.f(n, "tileSize", 256.0)
+        min_zoom: tnl.j.f(n, "minZoom", 1.0)
+        max_zoom: tnl.j.f(n, "maxZoom", 6.0)
+        rot: tnl.j.f(n, "coordinateRotation", 0.0)
+        author: tnl.j.s(n, "author")
+        author_link: tnl.j.s(n, "authorLink")
+    }
+    if n.get("transform") is .Some(t) {
+        m.t0 = (t.at(0) ?? t).as_f64() ?? 1.0
+        m.t1 = (t.at(1) ?? t).as_f64() ?? 0.0
+        m.t2 = (t.at(2) ?? t).as_f64() ?? 1.0
+        m.t3 = (t.at(3) ?? t).as_f64() ?? 0.0
+    }
+    if n.get("bounds") is .Some(b) { m.bounds = rect_of(b) }
+    m.svg_bounds = if n.get("svgBounds") is .Some(b) { rect_of(b) } else { m.bounds }
+    if n.get("heightRange") is .Some(h) {
+        if h.is_array() {
+            m.has_height = true
+            m.h0 = (h.at(0) ?? h).as_f64() ?? -1000000.0
+            m.h1 = (h.at(1) ?? h).as_f64() ?? 1000000.0
+        }
+    }
+    tnl.j.each(n, "layers") { l =>
+        let fl = Floor { name: tnl.j.s(l, "name"), svg_layer: tnl.j.s(l, "svgLayer"), tile_path: tnl.j.s(l, "tilePath") }
+        tnl.j.each(l, "extents") { e =>
+            let ex = Extent {}
+            if e.get("height") is .Some(h) {
+                if h.is_array() {
+                    ex.has_h = true
+                    ex.h0 = (h.at(0) ?? h).as_f64() ?? 0.0
+                    ex.h1 = (h.at(1) ?? h).as_f64() ?? 0.0
+                }
+            }
+            tnl.j.each(e, "bounds") { bx => ex.boxes.push(rect_of(bx)) }
+            fl.extents.push(ex)
+        }
+        m.floors.push(fl)
+    }
+    tnl.j.each(n, "labels") { l =>
+        let .Some(p) = l.get("position") else { return }
+        let lab = Label { text: tnl.j.s(l, "text"), size: tnl.j.f(l, "size", 100.0), rot: tnl.j.f(l, "rotation", 0.0) }
+        lab.x = (p.at(0) ?? p).as_f64() ?? 0.0
+        lab.z = (p.at(1) ?? p).as_f64() ?? 0.0
+        if p.at(2) is .Some(y) { lab.y = y.as_f64() }
+        else if tnl.j.has(l, "top") && tnl.j.has(l, "bottom") { lab.y = .Some((tnl.j.f(l, "top", 0.0) + tnl.j.f(l, "bottom", 0.0)) / 2.0) }
+        m.labels.push(lab)
+    }
+    m
+}
+
+// The flat list (cache/maps-meta.json, data/maps-meta.json) or the upstream maps.json (each location with a
+// `maps` list: the "interactive" projection is the one the web map uses).
+pub fn parse(text: [u8]) -> Vec<Meta> {
+    let out: Vec<Meta> = []
+    let doc = std.json.Doc.parse_bytes(text) catch { _ => return out }
+    let root = doc.root()
+    tnl.j.each_elem(root) { n =>
+        if n.get("maps") is .Some(ms) {
+            tnl.j.each_elem(ms) { m =>
+                if tnl.j.s(m, "projection") != "interactive" { return }
+                let one = parse_one(m)
+                one.key = tnl.j.s(n, "normalizedName")
+                if one.key != "" && (one.svg_path != "" || one.tile_path != "") { out.push(one) }
+            }
+        } else {
+            let one = parse_one(n)
+            if one.key != "" && (one.svg_path != "" || one.tile_path != "") { out.push(one) }
+        }
+    }
+    out
+}
+
+test "projection round trip and floors" {
+    let text = "[{\"normalizedName\":\"customs\",\"transform\":[0.239,168.6,0.239,136.4],\"coordinateRotation\":180,\"bounds\":[[705.64,-305.53],[-365.64,235.54]],\"svgPath\":\"x.svg\",\"layers\":[{\"name\":\"2nd Floor\",\"svgLayer\":\"Second_Floor\",\"extents\":[{\"height\":[2.7,6.5],\"bounds\":[[[243,190],[165,125],\"dorms\"]]}]}],\"labels\":[{\"position\":[10,20],\"text\":\"Dorms\",\"size\":80}]}]"
+    let ms = parse(std.bytes.of_str(text))
+    assert ms.len() == 1
+    let m = ms[0]
+    let p = project(m, 100.0, 50.0)
+    let (x, z) = unproject(m, p)
+    assert std.f64.abs(x - 100.0) < 0.0001
+    assert std.f64.abs(z - 50.0) < 0.0001
+    // rotation 180: x grows to the left
+    assert project(m, 0.0, 0.0).x > project(m, 10.0, 0.0).x
+    assert floor_of(m, 200.0, 4.0, 150.0) == 0
+    assert floor_of(m, 200.0, 1.0, 150.0) == -1
+    assert floor_of(m, 0.0, 4.0, 0.0) == -1
+    assert m.labels[0].text == "Dorms"
+}

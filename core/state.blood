@@ -1,0 +1,64 @@
+namespace tnl.state
+
+pub const FILE: str = "cache/state.json"
+pub const TRAIL_MAX: u64 = 2000
+
+@derive(std.Json)
+pub struct Player {
+    name: str = ""
+    x: f64 = 0.0
+    y: f64 = 0.0
+    z: f64 = 0.0
+    yaw: Option<f64> = .None
+    map: str = ""
+    ts: u64 = 0
+    source: str = ""
+}
+
+@derive(std.Json, Copy)
+pub struct Pt { x: f64 = 0.0, y: f64 = 0.0, z: f64 = 0.0, ts: u64 = 0 }
+
+@derive(std.Json)
+pub struct Pin {
+    id: str = ""
+    map: str = ""
+    x: f64 = 0.0
+    y: Option<f64> = .None // the height, when known
+    z: f64 = 0.0
+    label: str = ""
+    color: str = ""
+    by: str = ""
+    ts: u64 = 0
+}
+
+@derive(std.Json)
+pub struct Quest { status: str = "", ts: u64 = 0 }
+
+// What survives a restart (cache/state.json, same shape as v1's).
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Saved {
+    map: str = ""
+    player: Option<Player> = .None
+    trail: Vec<Pt> = []
+    pins: Vec<Pin> = []
+    quests: Map<str, Quest> = Map.new()
+    hideout: Map<str, u64> = Map.new()
+    level: Option<u64> = .None
+    trader_levels: Map<str, u64> = Map.new()
+}
+
+pub fn parse(text: str) -> Saved {
+    std.json.decode<Saved>(text) catch { _ => Saved {} }
+}
+
+test "state round trip" {
+    let s = parse("{\"map\":\"customs\",\"player\":{\"name\":\"a\",\"x\":1,\"y\":2,\"z\":3,\"yaw\":null,\"map\":\"customs\",\"ts\":5,\"source\":\"manual\"},\"trail\":[{\"x\":1,\"y\":2,\"z\":3,\"ts\":5}],\"pins\":[],\"quests\":{\"abc\":{\"status\":\"started\",\"ts\":9}},\"hideout\":{},\"level\":null,\"traderLevels\":{\"t1\":2}}")
+    assert s.map == "customs"
+    assert s.player.is_some()
+    assert s.trail.len() == 1
+    assert (s.quests.lookup("abc") ?? Quest {}).status == "started"
+    assert (s.trader_levels.lookup("t1") ?? 0) == 2
+    let back = std.json.encode(s)
+    assert back.contains("\"traderLevels\"")
+}

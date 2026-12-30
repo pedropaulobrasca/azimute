@@ -1,0 +1,233 @@
+namespace tnl.qmap
+
+// Quests on the shown map: which ones, their markers, the route, and what the quest buttons do.
+
+// A marker of an open objective of an active quest. zone = index in objective.zones, -1 = an item place.
+@derive(Copy)
+pub struct Mark { task: u64, obj: u64, p: tnl.maps.P3, zone: i64 }
+
+pub fn task_of(a: tnl.app.App, i: u64) -> view tnl.tasks.Task { a.game.tasks.tasks[i] }
+
+// The quests of the map: on a map switch.
+pub fn rebuild(mut a: tnl.app.App) {
+    a.q_ids = tnl.quests.map_ids(a.game.world, a.key)
+    a.q_tasks = tnl.quests.on_map(a.game.tasks, a.q_ids)
+    refresh(mut a)
+}
+
+// Markers and route: when quests, objectives or the map changed.
+pub fn refresh(mut a: tnl.app.App) {
+    let marks: Vec<Mark> = []
+    for ti in a.q_tasks {
+        let t = a.game.tasks.tasks[ti]
+        if !a.q.active.contains(t.id) { continue }
+        for oi in 0..t.objectives.len() {
+            if a.q.done.contains(t.objectives[oi].id) { continue }
+            for l in tnl.quests.locations(t.objectives[oi], a.q_ids) { marks.push(Mark { task: ti, obj: oi, p: l.p, zone: l.zone }) }
+        }
+    }
+    a.q_marks = marks
+    reroute(mut a)
+}
+
+// The route: open required objectives, nearest first from the player, then the nearest extract.
+pub fn reroute(mut a: tnl.app.App) {
+    let stops: Vec<tnl.quests.Stop> = []
+    for m in a.q_marks {
+        if a.game.tasks.tasks[m.task].objectives[m.obj].optional { continue }
+        let loc = tnl.quests.Loc { p: m.p, zone: m.zone }
+        let n = stops.len()
+        if n > 0 && stops[n - 1].task == m.task && stops[n - 1].obj == m.obj { stops[n - 1].locs.push(loc) }
+        else { stops.push(tnl.quests.Stop { task: m.task, obj: m.obj, locs: [loc] }) }
+    }
+    let me: Option<tnl.maps.P3> = .None
+    if tnl.app.on_this_map(a) { if a.live.player is .Some(p) { me = .Some(tnl.maps.P3 { x: p.x, y: p.y, z: p.z }) } }
+    a.q_route = tnl.quests.route(stops, me)
+    a.q_exit = -1
+    let n = a.q_route.len()
+    if n == 0 { return }
+    let end = a.q_route[n - 1].p
+    let best = 0.0
+    for i in 0..a.data.extracts.len() {
+        let e = a.data.extracts[i]
+        if e.faction != "shared" && e.faction != a.faction { continue }
+        let d = std.f64.hypot(e.pos.x - end.x, e.pos.z - end.z)
+        if a.q_exit < 0 || d < best { best = d; a.q_exit = i.to_i64() }
+    }
+}
+
+// Everything the game log says about quests, applied to the followed ones.
+pub fn sync(mut a: tnl.app.App) {
+    let any = false
+    for t in a.game.tasks.tasks {
+        if a.live.quests.lookup(t.id) is .Some(s) { if tnl.quests.apply(mut a.q, t, s.status, s.ts) { any = true } }
+    }
+    if any { a.prefs_dirty = true }
+}
+
+pub fn on_log(mut a: tnl.app.App, id: str, status: str) {
+    let hit = ""
+    for t in a.game.tasks.tasks {
+        if t.id != id { continue }
+        let ts = (a.live.quests.lookup(id) ?? tnl.state.Quest {}).ts
+        if tnl.quests.apply(mut a.q, t, status, ts) { hit = t.name.clone() }
+    }
+    if hit == "" { return }
+    a.prefs_dirty = true
+    refresh(mut a)
+    tnl.app.show_toast(mut a, "Quest $status: $hit")
+}
+
+pub fn toggle(mut a: tnl.app.App, ti: u64) {
+    if ti >= a.game.tasks.tasks.len() { return }
+    let id = a.game.tasks.tasks[ti].id.clone()
+    tnl.quests.set_active(mut a.q, id, !a.q.active.contains(id), a.now)
+    a.prefs_dirty = true
+    close_if_gone(mut a)
+    refresh(mut a)
+}
+
+pub fn done(mut a: tnl.app.App, ti: u64, oi: u64) {
+    if ti >= a.game.tasks.tasks.len() || oi >= a.game.tasks.tasks[ti].objectives.len() { return }
+    let task = a.game.tasks.tasks[ti].id.clone()
+    let id = a.game.tasks.tasks[ti].objectives[oi].id.clone()
+    tnl.quests.set_done(mut a.q, task, id, !a.q.done.contains(id), a.now)
+    a.prefs_dirty = true
+    close_if_gone(mut a)
+    refresh(mut a)
+}
+
+priv fn close_if_gone(mut a: tnl.app.App) {
+    let gone = false
+    if a.popup is .Some(p) {
+        if p.quest is .Some(m) {
+            let t = a.game.tasks.tasks[m.task]
+            gone = !a.q.active.contains(t.id) || a.q.done.contains(t.objectives[m.obj].id)
+        }
+    }
+    if gone { a.popup = .None }
+}
+
+// Shows an objective's places on the map and opens the first one.
+pub fn locate(mut a: tnl.app.App, ti: u64, oi: u64) {
+    let first: Option<Mark> = .None
+    let n: u64 = 0
+    let x0 = 0.0
+    let y0 = 0.0
+    let x1 = 0.0
+    let y1 = 0.0
+    for m in a.q_marks {
+        if m.task != ti || m.obj != oi { continue }
+        let (x, y) = tnl.app.wpx(a, m.p.x, m.p.z)
+        if n == 0 { first = .Some(m); x0 = x; x1 = x; y0 = y; y1 = y }
+        x0 = std.num.min(x0, x)
+        x1 = std.num.max(x1, x)
+        y0 = std.num.min(y0, y)
+        y1 = std.num.max(y1, y)
+        n += 1
+    }
+    let .Some(m) = first else { return }
+    a.layers[tnl.app.L_QUESTS] = true
+    a.follow = false
+    let top = a.meta.max_zoom - 1.0
+    if n == 1 { a.cam.z = std.num.max(a.cam.z, top) }
+    else {
+        let px = std.num.max(0.5, (x1 - x0) * 0.4)
+        let py = std.num.max(0.5, (y1 - y0) * 0.4)
+        let c = a.cam.clone()
+        c.max_z = std.num.min(c.max_z, top)
+        tnl.cam.fit(mut c, x0 - px, y0 - py, x1 + px, y1 + py)
+        a.cam.z = c.z
+    }
+    tnl.cam.center_on(mut a.cam, (x0 + x1) / 2.0, (y0 + y1) / 2.0)
+    // the objective can be on another floor: show it
+    let f = tnl.meta.floor_of(a.meta, m.p.x, m.p.y, m.p.z)
+    if f != a.floor { a.floor_auto = false; tnl.app.set_floor(mut a, f) }
+    a.popup = .Some(popup(a, m))
+}
+
+pub fn popup(a: tnl.app.App, m: Mark) -> tnl.app.Popup {
+    let t = a.game.tasks.tasks[m.task]
+    let o = t.objectives[m.obj]
+    let rows: Vec<tnl.app.Row> = []
+    if m.zone < 0 {
+        let n = item_name(a, if o.quest_item != "" { o.quest_item } else { o.item })
+        if n != "" { rows.push(tnl.app.Row { k: "Item", v: n }) }
+    }
+    let (wx, wy) = tnl.app.wpx(a, m.p.x, m.p.z)
+    tnl.app.Popup { title: t.name.clone(), icon: "quest", color: "#e8ac3c", wx, wy, rows, text: o.description.clone(), quest: .Some(m) }
+}
+
+pub fn item_name(a: tnl.app.App, id: str) -> str {
+    if a.game.tasks.quest_items.get_view_str(id) is .Some(q) { if q.name != "" { return q.name.clone() } }
+    if a.game.items.get_view_str(id) is .Some(it) { return it.name.clone() }
+    ""
+}
+
+// The quest marker under a click, else the quest zone.
+pub fn pick(a: tnl.app.App, cx: f64, cy: f64) -> Option<Mark> {
+    let best: Option<Mark> = .None
+    let bd = 14.0 * 14.0
+    for m in a.q_marks {
+        let (x, y) = tnl.app.spx(a, m.p.x, m.p.z)
+        let d = (x - cx) * (x - cx) + (y - cy) * (y - cy)
+        if d < bd { bd = d; best = .Some(m) }
+    }
+    if best.is_some() { return best }
+    for m in a.q_marks {
+        if m.zone < 0 { continue }
+        if tnl.app.inside(a, a.game.tasks.tasks[m.task].objectives[m.obj].zones[m.zone.to_u64()].outline, cx, cy) { return .Some(m) }
+    }
+    .None
+}
+
+pub fn toggle_guide(mut a: tnl.app.App, ti: u64) {
+    if ti >= a.game.tasks.tasks.len() { return }
+    let id = a.game.tasks.tasks[ti].id.clone()
+    if a.q_open.contains(id) { let _ = a.q_open.remove(id); return }
+    if a.guides.get_view_str(id) is .Some(g) { if g.error != "" { let _ = a.asked.remove(id) } }
+    if !a.asked.contains(id) { let _ = a.guides.remove(id) }
+    let _ = a.q_open.insert(id)
+}
+
+// Pictures of a guide, in order.
+pub fn pictures(g: tnl.wiki.Guide) -> Vec<str> {
+    let out: Vec<str> = []
+    for b in g.blocks { if b.src != "" { out.push(b.src.clone()) } }
+    out
+}
+
+// Asks for the guides and pictures on show, and frees pictures no longer on show when there are many.
+pub fn load_shown(mut a: tnl.app.App) {
+    let ids: Vec<(str, str, u64)> = [] // task, wiki link, how many pictures
+    for ti in a.q_tasks {
+        let t = a.game.tasks.tasks[ti]
+        if a.panel == 2 && a.q_open.contains(t.id) { ids.push((t.id.clone(), t.wiki.clone(), 100u64)) }
+    }
+    if a.popup is .Some(p) {
+        if p.quest is .Some(m) { let t = a.game.tasks.tasks[m.task]; ids.push((t.id.clone(), t.wiki.clone(), 6u64)) }
+    }
+    let want: Set<str> = Set.new()
+    for (id, link, n) in ids {
+        if a.guides.get_view_str(id) is .Some(g) {
+            let list = pictures(g)
+            for i in 0..std.num.min(n, list.len()) { let _ = want.insert(list[i].clone()) }
+        } else if !a.asked.contains(id) {
+            let _ = a.asked.insert(id.clone())
+            a.jobs.push(tnl.work.Job.Guide { id: id.clone(), link: link.clone() })
+        }
+    }
+    for u in want.items() {
+        if a.asked.contains(u) { continue }
+        let _ = a.asked.insert(u.clone())
+        a.jobs.push(tnl.work.Job.Picture { url: u.clone(), max_w: 660 })
+    }
+    if a.pics.len() > 24 {
+        for u in a.pics.keys() {
+            if want.contains(u) { continue }
+            let _ = a.pics.remove(u)
+            let _ = a.asked.remove(u)
+            a.uploads.push(tnl.app.Upload { slot: "img:$u", px: [], w: 0, h: 0 })
+        }
+    }
+}

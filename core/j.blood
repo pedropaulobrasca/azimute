@@ -1,0 +1,86 @@
+namespace tnl.j
+
+// Small readers over std.json document nodes: a missing or wrong-typed field gives the fallback.
+
+pub fn s(n: std.json.DocNode, key: str) -> str {
+    if n.get(key) is .Some(v) { v.as_str() ?? "" } else { "" }
+}
+
+pub fn f(n: std.json.DocNode, key: str, fb: f64) -> f64 {
+    if n.get(key) is .Some(v) { v.as_f64() ?? fb } else { fb }
+}
+
+pub fn u(n: std.json.DocNode, key: str, fb: u64) -> u64 {
+    if n.get(key) is .Some(v) {
+        if v.as_u64() is .Some(x) { return x }
+        if v.as_f64() is .Some(x) { if x >= 0.0 { return x.to_u64() } }
+    }
+    fb
+}
+
+pub fn b(n: std.json.DocNode, key: str) -> bool {
+    if n.get(key) is .Some(v) { v.as_bool() ?? false } else { false }
+}
+
+pub fn has(n: std.json.DocNode, key: str) -> bool {
+    if n.get(key) is .Some(v) { !v.is_null() } else { false }
+}
+
+// Strings of an array field.
+pub fn strs(n: std.json.DocNode, key: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let .Some(a) = n.get(key) else { return out }
+    if !a.is_array() { return out }
+    let it = a.elems()
+    loop {
+        let .Some(e) = it.next(a) else { break }
+        if e.as_str() is .Some(t) { out.push(t) }
+    }
+    out
+}
+
+// Calls f on each element of an array field (nothing when missing).
+pub fn each(n: std.json.DocNode, key: str, f: (std.json.DocNode) -> ()) {
+    let .Some(a) = n.get(key) else { return }
+    each_elem(a, f)
+}
+
+pub fn each_elem(a: std.json.DocNode, f: (std.json.DocNode) -> ()) {
+    if !a.is_array() { return }
+    let it = a.elems()
+    loop {
+        let .Some(e) = it.next(a) else { break }
+        f(e)
+    }
+}
+
+// Calls f on each value of an object (or element of an array): tarkov.dev keys some collections by id.
+pub fn each_value(n: std.json.DocNode, f: (std.json.DocNode) -> ()) {
+    if n.is_array() { each_elem(n, f); return }
+    if !n.is_object() { return }
+    let it = n.fields()
+    loop {
+        let .Some(fl) = it.next(n) else { break }
+        f(fl.value)
+    }
+}
+
+// A string -> string object as a hash map (translation dictionaries).
+pub fn dict_into(n: std.json.DocNode, mut out: Map<str, str>) {
+    if !n.is_object() { return }
+    let it = n.fields()
+    loop {
+        let .Some(fl) = it.next(n) else { break }
+        if fl.value.as_str() is .Some(v) { out.insert(fl.key_str(), v) }
+    }
+}
+
+pub fn tr(d: Map<str, str>, s: str) -> str { d.lookup(s) ?? s.clone() }
+
+// Adds the strings of a JSON dictionary file to `out`: under "data" (tarkov.dev) or at the root.
+pub fn dict_bytes(raw: [u8], under_data: bool, mut out: Map<str, str>) {
+    let doc = std.json.Doc.parse_bytes(raw) catch { _ => return }
+    let root = doc.root()
+    if !under_data { dict_into(root, mut out); return }
+    if root.get("data") is .Some(x) { dict_into(x, mut out) }
+}

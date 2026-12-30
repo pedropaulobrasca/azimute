@@ -1,0 +1,109 @@
+namespace tnl.cam
+
+// The map camera, Leaflet's rules as the web version sets them: world pixels at zoom 0, scale 2^zoom,
+// zoomSnap 0.25, the view kept inside the map bounds padded to 1.5x.
+
+pub const SNAP: f64 = 0.25
+
+pub struct Cam {
+    z: f64 = 0.0
+    cx: f64 = 0.0 // world pixel at the center of the view
+    cy: f64 = 0.0
+    vw: f64 = 800.0
+    vh: f64 = 600.0
+    min_z: f64 = 0.0
+    max_z: f64 = 7.0
+    // max bounds, world pixels
+    bx0: f64 = -1000000.0
+    by0: f64 = -1000000.0
+    bx1: f64 = 1000000.0
+    by1: f64 = 1000000.0
+}
+
+pub fn scale(c: Cam) -> f64 { std.f64.exp2(c.z) }
+
+pub fn to_screen(c: Cam, wx: f64, wy: f64) -> (f64, f64) {
+    let k = scale(c)
+    ((wx - c.cx) * k + c.vw / 2.0, (wy - c.cy) * k + c.vh / 2.0)
+}
+
+pub fn to_world(c: Cam, sx: f64, sy: f64) -> (f64, f64) {
+    let k = scale(c)
+    ((sx - c.vw / 2.0) / k + c.cx, (sy - c.vh / 2.0) / k + c.cy)
+}
+
+pub fn snap(z: f64) -> f64 { std.f64.round(z / SNAP) * SNAP }
+
+priv fn clamp_z(c: Cam, z: f64) -> f64 { std.num.max(c.min_z, std.num.min(c.max_z, z)) }
+
+// panInsideBounds: the view stays inside the max bounds, centered on an axis the view is wider than.
+pub fn clamp(mut c: Cam) {
+    let k = scale(c)
+    let hw = c.vw / 2.0 / k
+    let hh = c.vh / 2.0 / k
+    if c.bx1 - c.bx0 <= 2.0 * hw { c.cx = (c.bx0 + c.bx1) / 2.0 } else { c.cx = std.num.max(c.bx0 + hw, std.num.min(c.bx1 - hw, c.cx)) }
+    if c.by1 - c.by0 <= 2.0 * hh { c.cy = (c.by0 + c.by1) / 2.0 } else { c.cy = std.num.max(c.by0 + hh, std.num.min(c.by1 - hh, c.cy)) }
+}
+
+// fitBounds: the largest snapped zoom that shows the whole box.
+pub fn fit(mut c: Cam, x0: f64, y0: f64, x1: f64, y1: f64) {
+    let w = std.num.max(1.0, x1 - x0)
+    let h = std.num.max(1.0, y1 - y0)
+    let z = std.f64.log2(std.num.min(c.vw / w, c.vh / h))
+    c.z = clamp_z(c, std.f64.floor(z / SNAP) * SNAP)
+    c.cx = (x0 + x1) / 2.0
+    c.cy = (y0 + y1) / 2.0
+    clamp(mut c)
+}
+
+// Zoom keeping the world point under (sx, sy) in place.
+pub fn zoom_at(mut c: Cam, sx: f64, sy: f64, z: f64) {
+    let nz = clamp_z(c, snap(z))
+    if nz == c.z { return }
+    let (wx, wy) = to_world(c, sx, sy)
+    c.z = nz
+    let k = scale(c)
+    c.cx = wx - (sx - c.vw / 2.0) / k
+    c.cy = wy - (sy - c.vh / 2.0) / k
+    clamp(mut c)
+}
+
+pub fn pan(mut c: Cam, dx: f64, dy: f64) {
+    let k = scale(c)
+    c.cx -= dx / k
+    c.cy -= dy / k
+    clamp(mut c)
+}
+
+pub fn center_on(mut c: Cam, wx: f64, wy: f64) {
+    c.cx = wx
+    c.cy = wy
+    clamp(mut c)
+}
+
+pub fn resize(mut c: Cam, vw: f64, vh: f64) {
+    if vw == c.vw && vh == c.vh { return }
+    c.vw = vw
+    c.vh = vh
+    clamp(mut c)
+}
+
+test "zoom keeps the point under the cursor" {
+    let c = Cam { vw: 1000.0, vh: 600.0, max_z: 7.0 }
+    fit(mut c, 0.0, 0.0, 256.0, 256.0)
+    assert c.z == 1.0 // 600 / 256 = 2.34 -> log2 = 1.23 -> 1.0
+    let (wx, wy) = to_world(c, 700.0, 200.0)
+    zoom_at(mut c, 700.0, 200.0, 2.5)
+    let (sx, sy) = to_screen(c, wx, wy)
+    assert std.f64.abs(sx - 700.0) < 0.001 && std.f64.abs(sy - 200.0) < 0.001
+    assert snap(2.6) == 2.5 && snap(2.63) == 2.75
+}
+
+test "view stays inside the bounds" {
+    let c = Cam { vw: 400.0, vh: 400.0, bx0: 0.0, by0: 0.0, bx1: 1000.0, by1: 1000.0 }
+    pan(mut c, 100000.0, 0.0)
+    assert c.cx == 200.0
+    c.z = -2.0
+    clamp(mut c)
+    assert c.cx == 500.0
+}

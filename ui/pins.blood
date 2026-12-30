@@ -1,0 +1,99 @@
+namespace tnl.pins
+
+// Pins the user drops on the map: right-click asks for a label and a color, they stay in cache/state.json.
+
+pub fn color_ix(color: str) -> u64 {
+    for i in 0..6 { if tnl.app.PIN_COLORS[i] == color { return i } }
+    0
+}
+
+// Right-click at a screen point: opens the dialog.
+pub fn ask(mut a: tnl.app.App, sx: f64, sy: f64) {
+    let (wx, wy) = tnl.cam.to_world(a.cam, sx, sy)
+    let (x, z) = tnl.meta.unproject(a.meta, tnl.meta.Px { x: wx, y: wy })
+    // the height of the shown floor; on the ground, the player's when they are there too
+    let y: Option<f64> = tnl.meta.floor_height(a.meta, a.floor)
+    if a.floor < 0 && tnl.app.on_this_map(a) && tnl.app.player_floor(a) < 0 { if a.live.player is .Some(p) { y = .Some(p.y) } }
+    a.popup = .None
+    a.new_pin = .Some(tnl.app.NewPin { x, y, z })
+    a.focus = "pin"
+}
+
+pub fn add(mut a: tnl.app.App) {
+    let .Some(n) = a.new_pin else { return }
+    let label = n.label.trim().clone()
+    // 60 bytes at most, never through the middle of a letter
+    let end = std.num.min(60, label.len())
+    while end > 0 && end < label.len() && !ui.utf8_is_lead(label.byte(end)) { end -= 1 }
+    let pin = tnl.state.Pin {
+        id: "${a.now}"
+        map: a.key.clone()
+        x: n.x
+        y: n.y
+        z: n.z
+        label: label[0..end].clone()
+        color: tnl.app.PIN_COLORS[std.num.min(n.color, 5)].clone()
+        by: if a.cfg.player_name == "" { "You" } else { a.cfg.player_name.clone() }
+        ts: a.now
+    }
+    a.live.pins.push(pin)
+    a.live.dirty = true
+    a.new_pin = .None
+    a.focus = "none"
+}
+
+pub fn remove(mut a: tnl.app.App, id: str) {
+    let keep: Vec<tnl.state.Pin> = []
+    for p in a.live.pins { if p.id != id { keep.push(p.clone()) } }
+    a.live.pins = keep
+    a.live.dirty = true
+    a.popup = .None
+}
+
+pub fn shown_here(a: tnl.app.App, p: tnl.state.Pin) -> bool {
+    if p.y is .Some(h) { tnl.app.on_floor(a, tnl.maps.P3 { x: p.x, y: h, z: p.z }) } else { true }
+}
+
+pub fn pick(a: tnl.app.App, cx: f64, cy: f64) -> Option<tnl.app.Popup> {
+    for p in a.live.pins {
+        if p.map != a.key { continue }
+        let (x, y) = tnl.app.spx(a, p.x, p.z)
+        if std.f64.abs(cx - x) > 12.0 || cy < y - 25.0 || cy > y + 3.0 { continue }
+        let (wx, wy) = tnl.app.wpx(a, p.x, p.z)
+        let rows: Vec<tnl.app.Row> = [tnl.app.Row { k: "Pos", v: coords(p.x, p.y, p.z) }, tnl.app.Row { k: "By", v: "${p.by} · ${tnl.draw.ago(a.now, p.ts)}" }]
+        return .Some(tnl.app.Popup { title: if p.label == "" { "Pin" } else { p.label.clone() }, icon: "", color: p.color.clone(), wx, wy, rows, pin: p.id.clone() })
+    }
+    .None
+}
+
+pub fn coords(x: f64, y: Option<f64>, z: f64) -> str {
+    "${tnl.app.fmt(x)}, ${tnl.app.fmt(z)}${if y is .Some(h) { " · h ${tnl.app.fmt(h)}" } else { "" }}"
+}
+
+pub fn dialog(mut v: ui.View<tnl.app.Msg>, a: tnl.app.App, w: f32, h: f32, mut ids: tnl.draw.Ids) {
+    let .Some(n) = a.new_pin else { return }
+    v.col("pinback", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, justify: .Center, align: .Center, style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0u32, 0.5)) }) }) { mut v =>
+        let st = v.style(ui.Style { pad: ui.Insets.all(16.0), radius: 6.0, border_w: 1.0, border: .Some(tnl.draw.c(tnl.draw.LINE2)), bg: .Some(tnl.draw.c(tnl.draw.PANEL_SOLID)), shadow_blur: 28.0, shadow_dy: 8.0, shadow_alpha: 0.55 })
+        v.col("pin", ui.Box { w: .Fixed { pt: 340.0 }, h: .Hug, gap: 12.0, style: st }) { mut v =>
+            v.row("h", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                v.text("t", "DROP PIN", v.style(ui.Style { color: .Some(tnl.draw.c(tnl.draw.KHAKI)), font: ui.Font { size_pt: 13.0, face: ui.FACE_BOLD, explicit_face: true, letter_spacing: 1.8 } }))
+                v.text("c", coords(n.x, n.y, n.z), v.style(ui.Style { color: .Some(tnl.draw.c(tnl.draw.MUTED)), font: tnl.draw.mono(12.0) }))
+            }
+            tnl.draw.field(mut v, "pinlabel", "Label (optional)", n.label, 308.0, false) { move s => tnl.app.Msg.PinLabel { s } }
+            ids.pin = v.last_id()
+            v.row("sw", ui.Box { gap: 8.0 }) { mut v =>
+                for i in 0..6 {
+                    let on = n.color == i
+                    let cs = v.style(ui.Style { radius: 14.0, border_w: 2.0, border: .Some(tnl.draw.c(if on { tnl.draw.TEXT } else { tnl.draw.BG })), bg: .Some(tnl.draw.hex(tnl.app.PIN_COLORS[i], 1.0)) })
+                    v.rect("c$i", ui.Box { w: .Fixed { pt: 28.0 }, h: .Fixed { pt: 28.0 }, style: cs })
+                    v.on_click(tnl.app.Msg.PinColor { i })
+                }
+            }
+            v.row("act", ui.Box { gap: 8.0 }) { mut v =>
+                tnl.draw.button(mut v, "cancel", "Cancel", false, tnl.app.Msg.Escape)
+                tnl.draw.button(mut v, "add", "Add pin", true, tnl.app.Msg.PinAdd)
+            }
+        }
+    }
+    v.key(.Enter, ui.Mods {}, tnl.app.Msg.PinAdd)
+}

@@ -1,0 +1,106 @@
+namespace tnl.work
+
+// Slow work off the window's thread: downloads and picture decoding. The window sends jobs and picks the
+// answers up between frames, so a slow network never freezes it.
+
+pub enum Job {
+    Tile { url: str }
+    Picture { url: str, max_w: u64 }
+    Svg { key: str, url: str }
+    Guide { id: str, link: str }
+    Browse { url: str } // opens a link in the default browser
+    Icon { name: str } // a loot icon of the tarkov.dev map (MIT)
+    Load { mode: str, lang: str } // all game data again: mode or language changed, or it is old
+    Goons { mode: str } // latest sightings players reported
+    Sound { name: str }
+}
+
+// RGBA pixels; w = 0 when it could not be loaded.
+pub struct Pixels { w: u64 = 0, h: u64 = 0, px: Vec<u8> = [] }
+
+pub enum Done {
+    Tile { url: str, img: Pixels }
+    Picture { url: str, img: Pixels }
+    Svg { key: str, raw: Vec<u8> }
+    Guide { id: str, guide: tnl.wiki.Guide }
+    Browsed { ok: bool }
+    Icon { name: str, small: Pixels, big: Pixels } // for the map and for the list
+    Loaded { game: tnl.data.Game }
+    Goons { ok: bool, list: Vec<tnl.maps.Goons> }
+    Played
+}
+
+const ASSETS: str = "https://assets.tarkov.dev/"
+
+// Path under cache/assets/ of an asset URL.
+pub fn asset_path(url: str) -> str {
+    let rel = if url.starts_with(ASSETS) { url[ASSETS.len()..url.len()].clone() } else if url.starts_with("https://") { url[8..url.len()].clone() } else { url.clone() }
+    "cache/assets/${rel.clone().replace("?", "_").replace(":", "_").replace("..", "_")}"
+}
+
+// An asset kept on disk (map images change with the URL: no expiry).
+pub fn asset(url: str) -> Vec<u8> needs { http.Client, std.sys.Fs } {
+    let path = asset_path(url)
+    let have = std.sys.Fs.read(path) catch { _ => [] }
+    if have.len() > 0 { return have }
+    if !tnl.data.download(url, path) { return [] }
+    std.sys.Fs.read(path) catch { _ => [] }
+}
+
+priv fn picture(url: str, max_w: u64) -> Pixels needs { http.Client, std.sys.Fs } {
+    let raw = asset(url)
+    if raw.len() == 0 { return Pixels {} }
+    let img = image.decode(raw.view_of(), image.Caps.default()) catch { _ => return Pixels {} }
+    if max_w > 0 && img.w.to_u64() > max_w {
+        let h = std.num.max(1, img.h.to_u64() * max_w / img.w.to_u64())
+        let small = image.resize(img, max_w.to_u32(), h.to_u32()) catch { _ => return Pixels {} }
+        return Pixels { w: max_w, h, px: small.pixels }
+    }
+    Pixels { w: img.w.to_u64(), h: img.h.to_u64(), px: img.pixels }
+}
+
+const ICONS: str = "https://tarkov.dev/maps/interactive/"
+
+priv fn scaled(img: view image.Image, px: u64) -> Pixels {
+    let r = image.resize(img, px.to_u32(), px.to_u32()) catch { _ => return Pixels {} }
+    Pixels { w: px, h: px, px: r.pixels }
+}
+
+priv fn icon(name: str) -> (Pixels, Pixels) needs { http.Client, std.sys.Fs } {
+    let url = "$ICONS$name.png"
+    let raw = asset(url)
+    if raw.len() == 0 { return (Pixels {}, Pixels {}) }
+    let img = image.decode(raw.view_of(), image.Caps.default()) catch { _ => {
+        // the site answers unknown paths with its HTML page: do not keep that
+        std.sys.Fs.remove(asset_path(url)) catch { _ => {} }
+        return (Pixels {}, Pixels {})
+    } }
+    (scaled(img, if name == "loose_loot" { 16 } else { 20 }), scaled(img, 36))
+}
+
+// Only web links, and as a program argument: nothing goes through a command line shell.
+priv fn browse(url: str) -> bool needs { std.sys.Process } {
+    if !url.starts_with("https://") || url.contains("\"") || url.contains(" ") { return false }
+    let cmd = std.sys.Command { program: "C:/Windows/System32/rundll32.exe", args: ["url.dll,FileProtocolHandler", url.clone()], cwd: "", stdout: .Null, stderr: .Null, timeout_ns: 10000000000 }
+    let _ = std.sys.Process.run_status(cmd) catch { _ => return false }
+    true
+}
+
+// One worker: until the job channel closes.
+pub fn run(jobs: std.sync.Channel<Job>, out: std.sync.Channel<Done>) needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Process, tnl.sound.Winmm } {
+    loop {
+        let job = jobs.recv() catch { _ => return }
+        let done = match move job {
+            Job.Tile { url } => { let img = picture(url, 0); Done.Tile { url, img } }
+            Job.Picture { url, max_w } => { let img = picture(url, max_w); Done.Picture { url, img } }
+            Job.Svg { key, url } => { let raw = asset(url); Done.Svg { key, raw } }
+            Job.Guide { id, link } => { let guide = tnl.wiki.load(id, link); Done.Guide { id, guide } }
+            Job.Browse { url } => Done.Browsed { ok: browse(url) },
+            Job.Icon { name } => { let (small, big) = icon(name); Done.Icon { name, small, big } }
+            Job.Load { mode, lang } => { let game = tnl.data.load(mode, lang); Done.Loaded { game } }
+            Job.Goons { mode } => { let (ok, list) = tnl.data.goons(mode); Done.Goons { ok, list } }
+            Job.Sound { name } => { tnl.sound.play(name); Done.Played }
+        }
+        let _ = out.try_send(move done)
+    }
+}

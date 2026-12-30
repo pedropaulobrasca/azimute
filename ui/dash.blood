@@ -1,0 +1,151 @@
+namespace tnl.dash
+
+// The svg rasterizer has no stroke-dasharray, so a dashed line is rewritten as a path of short pieces.
+
+struct Pen { on: f64, off: f64, left: f64, drawing: bool = true, x: f64 = 0.0, y: f64 = 0.0, fresh: bool = true, out: str = "" }
+
+priv fn num(mut s: str, n: f64) {
+    std.text.push_f64_trimmed(mut s, n, 2u8)
+    s.push(" ")
+}
+
+priv fn move_to(mut p: Pen, x: f64, y: f64) {
+    p.x = x
+    p.y = y
+    p.left = p.on
+    p.drawing = true
+    p.fresh = true
+}
+
+priv fn line_to(mut p: Pen, x: f64, y: f64) {
+    let len = std.f64.hypot(x - p.x, y - p.y)
+    if len <= 0.0 { return }
+    let ux = (x - p.x) / len
+    let uy = (y - p.y) / len
+    let rest = len
+    while rest > 0.0 {
+        let step = std.num.min(rest, p.left)
+        if p.drawing && p.fresh { p.out.push("M"); num(mut p.out, p.x); num(mut p.out, p.y); p.fresh = false }
+        p.x += ux * step
+        p.y += uy * step
+        if p.drawing { p.out.push("L"); num(mut p.out, p.x); num(mut p.out, p.y) }
+        rest -= step
+        p.left -= step
+        if p.left <= 0.000001 {
+            p.drawing = !p.drawing
+            p.left = if p.drawing { p.on } else { p.off }
+            p.fresh = true
+        }
+    }
+    p.x = x
+    p.y = y
+}
+
+priv fn cubic(mut p: Pen, x1: f64, y1: f64, x2: f64, y2: f64, x: f64, y: f64) {
+    let x0 = p.x
+    let y0 = p.y
+    let span = std.f64.hypot(x1 - x0, y1 - y0) + std.f64.hypot(x2 - x1, y2 - y1) + std.f64.hypot(x - x2, y - y2)
+    let n = std.num.clamp(std.f64.ceil(span / 4.0), 2.0, 64.0)
+    let i = 1.0
+    while i <= n {
+        let t = i / n
+        let u = 1.0 - t
+        let a = u * u * u
+        let b = 3.0 * u * u * t
+        let c = 3.0 * u * t * t
+        let d = t * t * t
+        line_to(mut p, a * x0 + b * x1 + c * x2 + d * x, a * y0 + b * y1 + c * y2 + d * y)
+        i += 1.0
+    }
+}
+
+priv fn is_num(c: u8) -> bool { (c >= '0' && c <= '9') || c == '-' || c == '+' || c == '.' }
+
+// The numbers and command letters of a path, in order.
+priv fn tokens(d: str) -> Vec<(u8, f64)> {
+    let out: Vec<(u8, f64)> = []
+    let i: u64 = 0
+    let n = d.len()
+    while i < n {
+        let c = d.byte(i)
+        if is_num(c) {
+            let e = i + 1
+            let dot = c == '.'
+            while e < n {
+                let k = d.byte(e)
+                if k >= '0' && k <= '9' { e += 1; continue }
+                if k == '.' && !dot { dot = true; e += 1; continue }
+                if k == 'e' || k == 'E' { e += 1; if e < n && (d.byte(e) == '-' || d.byte(e) == '+') { e += 1 }; continue }
+                break
+            }
+            out.push((0u8, std.num.parse_f64(d[i..e]) catch { _ => 0.0 }))
+            i = e
+        } else {
+            if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') { out.push((c, 0.0)) }
+            i += 1
+        }
+    }
+    out
+}
+
+pub fn path(d: str, on: f64, off: f64) -> str {
+    if on <= 0.0 || off <= 0.0 { return d.clone() }
+    let tk = tokens(d)
+    let p = Pen { on, off, left: on }
+    let i: u64 = 0
+    let cmd = 'M'
+    let sx = 0.0
+    let sy = 0.0
+    let cx = 0.0 // the last control point, for S and T
+    let cy = 0.0
+    while i < tk.len() {
+        if tk[i].0 != 0u8 {
+            cmd = tk[i].0
+            i += 1
+            if cmd == 'Z' || cmd == 'z' { line_to(mut p, sx, sy); continue }
+        } else if cmd == 'Z' || cmd == 'z' { return d.clone() }
+        let up = if cmd >= 'a' { cmd - 32 } else { cmd }
+        let rel = cmd >= 'a'
+        let need: u64 = match up { 'M' | 'L' | 'T' => 2, 'H' | 'V' => 1, 'S' | 'Q' => 4, 'C' => 6, _ => return d.clone() }
+        if i + need > tk.len() { break }
+        let a: [f64; 6] = [0.0; 6]
+        for k in 0..need { a[k] = tk[i + k].1 }
+        i += need
+        let bx = if rel { p.x } else { 0.0 }
+        let by = if rel { p.y } else { 0.0 }
+        match up {
+            'M' => { move_to(mut p, a[0] + bx, a[1] + by); sx = p.x; sy = p.y; cmd = if rel { 'l' } else { 'L' }; cx = p.x; cy = p.y }
+            'L' => { line_to(mut p, a[0] + bx, a[1] + by); cx = p.x; cy = p.y }
+            'H' => { let y = p.y; line_to(mut p, a[0] + bx, y); cx = p.x; cy = p.y }
+            'V' => { let x = p.x; line_to(mut p, x, a[0] + by); cx = p.x; cy = p.y }
+            'C' => { cx = a[2] + bx; cy = a[3] + by; cubic(mut p, a[0] + bx, a[1] + by, cx, cy, a[4] + bx, a[5] + by) }
+            'S' => {
+                let rx = 2.0 * p.x - cx
+                let ry = 2.0 * p.y - cy
+                cx = a[0] + bx
+                cy = a[1] + by
+                cubic(mut p, rx, ry, cx, cy, a[2] + bx, a[3] + by)
+            }
+            _ => { // Q, T: a quadratic as a cubic
+                let qx = if up == 'Q' { a[0] + bx } else { 2.0 * p.x - cx }
+                let qy = if up == 'Q' { a[1] + by } else { 2.0 * p.y - cy }
+                let ex = if up == 'Q' { a[2] + bx } else { a[0] + bx }
+                let ey = if up == 'Q' { a[3] + by } else { a[1] + by }
+                let x0 = p.x
+                let y0 = p.y
+                cubic(mut p, x0 + (qx - x0) * 2.0 / 3.0, y0 + (qy - y0) * 2.0 / 3.0, ex + (qx - ex) * 2.0 / 3.0, ey + (qy - ey) * 2.0 / 3.0, ex, ey)
+                cx = qx
+                cy = qy
+            }
+        }
+    }
+    p.out.trim().clone()
+}
+
+test "dashes" {
+    assert path("M0 0H10", 3.0, 2.0) == "M0 0 L3 0 M5 0 L8 0"
+    assert path("m0 0 4 0 0 4", 6.0, 1.0) == "M0 0 L4 0 L4 2 M4 3 L4 4"
+    // arcs are not rewritten
+    assert path("M0 0A1 1 0 0 1 2 2", 3.0, 2.0) == "M0 0A1 1 0 0 1 2 2"
+    assert path("M0 0c0 0 10 0 10 0", 3.0, 2.0).starts_with("M0 0 L")
+}

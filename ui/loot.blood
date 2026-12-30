@@ -1,0 +1,154 @@
+namespace tnl.loot
+
+// Loot containers and loose loot: hundreds of small icons, so they are drawn into one image over the map
+// (made again when the view settles) instead of one UI node each. Also the container type filter.
+
+pub const MARGIN: f64 = 96.0 // the image is this much larger than the view on every side
+const SETTLE_NS: u64 = 120000000
+
+// A container type of the shown map.
+pub struct Kind { kind: str, name: str, n: u64 }
+
+// The tarkov.dev marker of a container type, "" when it has none.
+pub fn icon_name(kind: str) -> str {
+    match kind {
+        "buried-barrel-cache" | "cash-register" | "dead-scav" | "drawer" | "duffle-bag" | "grenade-box" | "ground-cache"
+            | "jacket" | "medbag" | "medcase" | "pc-block" | "plastic-suitcase" | "safe" | "toolbox" | "weapon-box"
+            | "wooden-ammo-box" | "wooden-crate" => return "container_$kind",
+        _ => {}
+    }
+    if kind.contains("supply-crate") || kind.contains("airdrop") { return "container_crate" }
+    if kind.ends_with("body") { return "container_dead-scav" }
+    if kind.contains("safe") { return "container_safe" }
+    if kind.contains("cash-register") { return "container_cash-register" }
+    if kind.contains("stash") { return "container_ground-cache" }
+    ""
+}
+
+pub fn shown(a: tnl.app.App, kind: str) -> bool { !a.hidden.contains(kind) }
+
+// How many containers are shown with the current filter.
+pub fn shown_count(a: tnl.app.App) -> u64 {
+    let n: u64 = 0
+    for k in a.kinds { if shown(a, k.kind) { n += k.n } }
+    n
+}
+
+// New map or new data: the types on it (most common first), and the icons they need.
+pub fn rebuild(mut a: tnl.app.App) {
+    let ix: Map<str, u64> = Map.new()
+    let kinds: Vec<Kind> = []
+    for c in a.data.containers {
+        if ix.lookup(c.kind) is .Some(i) { kinds[i].n += 1; continue }
+        ix.insert(c.kind.clone(), kinds.len())
+        kinds.push(Kind { kind: c.kind.clone(), name: c.name.clone(), n: 1 })
+    }
+    kinds.sort_by { x, y => y.n.cmp(x.n) }
+    let names: Vec<str> = ["loose_loot"]
+    for k in kinds { names.push(icon_name(k.kind)) }
+    for n in names {
+        if n == "" || a.asked.contains("icon:$n") { continue }
+        let _ = a.asked.insert("icon:$n")
+        a.jobs.push(tnl.work.Job.Icon { name: n.clone() })
+    }
+    a.kinds = kinds
+    a.loot_dirty = true
+}
+
+pub fn toggle(mut a: tnl.app.App, i: u64) {
+    if i >= a.kinds.len() { return }
+    let k = a.kinds[i].kind.clone()
+    if !a.hidden.remove(k) { let _ = a.hidden.insert(k) }
+    changed(mut a)
+}
+
+pub fn all(mut a: tnl.app.App, on: bool) {
+    for k in a.kinds { if on { let _ = a.hidden.remove(k.kind) } else { let _ = a.hidden.insert(k.kind.clone()) } }
+    changed(mut a)
+}
+
+pub fn changed(mut a: tnl.app.App) {
+    a.loot_dirty = true
+    a.prefs_dirty = true
+}
+
+// Draws `src` over the picture with its top-left at (x, y), straight alpha, op 0..256.
+pub fn blit(mut px: Vec<u8>, w: u64, h: u64, src: view tnl.work.Pixels, x: i64, y: i64, op: u32) {
+    let s = src.px.view_of()
+    for j in 0..src.h {
+        let ty = y + j.to_i64()
+        if ty < 0 || ty >= h.to_i64() { continue }
+        for i in 0..src.w {
+            let tx = x + i.to_i64()
+            if tx < 0 || tx >= w.to_i64() { continue }
+            let q = (j * src.w + i) * 4
+            let sa = (s[q + 3].to_u32() * op) >> 8
+            if sa == 0 { continue }
+            let d = (ty.to_u64() * w + tx.to_u64()) * 4
+            let da = px[d + 3].to_u32() * (255 - sa) / 255
+            let oa = sa + da
+            for k in 0..3 { px[d + k] = ((s[q + k].to_u32() * sa + px[d + k].to_u32() * da) / oa).to_u8() }
+            px[d + 3] = oa.to_u8()
+        }
+    }
+}
+
+priv fn stamp(a: tnl.app.App, mut px: Vec<u8>, w: u64, h: u64, icon: str, spare: str, p: tnl.maps.P3) {
+    let (sx, sy) = tnl.app.spx(a, p.x, p.z)
+    let x = sx + MARGIN
+    let y = sy + MARGIN
+    if x < -20.0 || y < -20.0 || x > w.to_f64() + 20.0 || y > h.to_f64() + 20.0 { return }
+    let op: u32 = if tnl.app.on_floor(a, p) { 256u32 } else { 82u32 }
+    let im = a.loot_px.get_view_str(if a.loot_px.contains(icon) { icon } else { spare })
+    let .Some(i) = im else { return }
+    blit(mut px, w, h, i, std.f64.round(x - i.w.to_f64() / 2.0).to_i64(), std.f64.round(y - i.h.to_f64() / 2.0).to_i64(), op)
+}
+
+priv fn dot(px: u64, color: str) -> tnl.work.Pixels {
+    let src = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 12 12\"><circle cx=\"6\" cy=\"6\" r=\"4.7\" fill=\"$color\" stroke=\"#0d0f0c\" stroke-width=\"1.5\"/></svg>"
+    tnl.work.Pixels { w: px, h: px, px: tnl.icons.raster(src, px) }
+}
+
+// Makes the image when the layers are on and the view stands still.
+pub fn render(mut a: tnl.app.App, now_ns: u64, still: bool) {
+    let boxes = a.layers[tnl.app.L_CONTAINERS]
+    let loose = a.layers[tnl.app.L_LOOSE]
+    if !boxes && !loose {
+        if a.loot_ready { a.loot_ready = false; a.uploads.push(tnl.app.Upload { slot: "loot", px: [], w: 0, h: 0 }) }
+        return
+    }
+    let same = a.loot_ready && a.loot_cam.z == a.cam.z && a.loot_cam.cx == a.cam.cx && a.loot_cam.cy == a.cam.cy && a.loot_cam.vw == a.cam.vw && a.loot_cam.vh == a.cam.vh
+    if same && !a.loot_dirty { return }
+    if !same && a.loot_ready && (!still || now_ns - a.changed_ns < SETTLE_NS) { return }
+    a.loot_dirty = false
+    if !a.loot_px.contains("dot") {
+        a.loot_px.insert("dot", dot(12, "#c9a15a"))
+        a.loot_px.insert("dot-loose", dot(9, "#b7c4c9"))
+    }
+    let w = (a.cam.vw + 2.0 * MARGIN).to_u64()
+    let h = (a.cam.vh + 2.0 * MARGIN).to_u64()
+    let px = Vec.filled(w * h * 4, 0u8)
+    if boxes { for c in a.data.containers { if shown(a, c.kind) { stamp(a, mut px, w, h, icon_name(c.kind), "dot", c.pos) } } }
+    if loose { for l in a.data.loose { stamp(a, mut px, w, h, "loose_loot", "dot-loose", l.pos) } }
+    a.uploads.push(tnl.app.Upload { slot: "loot", px, w, h })
+    a.loot_cam = a.cam.clone()
+    a.loot_ready = true
+}
+
+test "container icons" {
+    assert icon_name("jacket") == "container_jacket"
+    assert icon_name("bank-safe") == "container_safe"
+    assert icon_name("technical-supply-crate") == "container_crate"
+    assert icon_name("pmc-body") == "container_dead-scav"
+    assert icon_name("shturmans-stash") == "container_ground-cache"
+    assert icon_name("weird") == ""
+}
+
+test "blit clips and blends" {
+    let px = Vec.filled(2 * 2 * 4, 0u8)
+    let s = tnl.work.Pixels { w: 2, h: 2, px: Vec.filled(16, 255u8) }
+    blit(mut px, 2, 2, s, 1, 1, 256u32)
+    assert px[3] == 0u8 && px[15] == 255u8 && px[12] == 255u8
+    blit(mut px, 2, 2, s, -1, -1, 128u32)
+    assert px[3] == 127u8 && px[0] == 255u8
+}

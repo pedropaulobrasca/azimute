@@ -1,0 +1,196 @@
+namespace tnl.svgmap
+
+// The tarkov.dev SVG maps, ready for the svg rasterizer: their <style> classes inlined (the rasterizer
+// ignores CSS), and the floor groups shown, dimmed or hidden like the web version does.
+
+// A top-level <g id> group: where its attributes start, so one can be added.
+pub struct Group { at: u64, id: str, keep: str }
+
+pub struct Prepared {
+    text: str = ""
+    groups: Vec<Group> = []
+    vb_w: f64 = 1000.0
+    vb_h: f64 = 1000.0
+}
+
+// Where needle starts at or after from.
+priv fn at(s: str, needle: str, from: u64) -> Option<u64> { .Some(std.text.find_from(s, needle, from) catch { _ => return .None }) }
+
+priv fn is_name_byte(c: u8) -> bool { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-' }
+
+// ".trees { fill:#144043 } .map_border { fill:none;stroke:#000 }" -> class -> "fill:#144043;"
+priv fn css_rules(css: str, mut out: Map<str, str>) {
+    let i: u64 = 0
+    let n = css.len()
+    while i < n {
+        if css.byte(i) != '.' { i += 1; continue }
+        let s = i + 1
+        let e = s
+        while e < n && is_name_byte(css.byte(e)) { e += 1 }
+        let name = css[s..e].clone()
+        let open = e
+        while open < n && css.byte(open) != '{' { open += 1 }
+        let close = open
+        while close < n && css.byte(close) != '}' { close += 1 }
+        if open >= n || close >= n { return }
+        let body = css[open + 1..close].trim()
+        let rule = if body.ends_with(";") || body == "" { body.clone() } else { "$body;" }
+        let prev = out.lookup(name) ?? ""
+        out.insert(name, "$prev$rule")
+        i = close + 1
+    }
+}
+
+priv fn attr(tag: str, name: str) -> str {
+    let key = " $name=\""
+    let .Some(p) = at(tag, key, 0) else { return "" }
+    let s = p + key.len()
+    let e = s
+    while e < tag.len() && tag.byte(e) != '"' { e += 1 }
+    tag[s..e].clone()
+}
+
+// The value a style string ends up giving a property (the last one wins).
+priv fn prop(style: str, name: str) -> str {
+    let out = ""
+    let list = style.clone()
+    for part in list.split(";") {
+        let .Some(c) = at(part, ":", 0) else { continue }
+        if part[0..c].trim() == name { out = part[c + 1..part.len()].trim().clone() }
+    }
+    out
+}
+
+// The path tag with its line cut into dashes, when the style in force asks for them.
+priv fn dashed(tag: str, style: str) -> str {
+    let da = prop(style, "stroke-dasharray")
+    if da == "" || da == "none" || prop(style, "fill") != "none" { return tag.clone() }
+    let commas = da.clone().replace(",", " ")
+    let v: Vec<f64> = []
+    for x in commas.split(" ") { if x != "" { v.push(std.num.parse_f64(x) catch { _ => 0.0 }) } }
+    if v.is_empty() { return tag.clone() }
+    let d = attr(tag, "d")
+    let .Some(p) = at(tag, " d=\"", 0) else { return tag.clone() }
+    let cut = tnl.dash.path(d, v[0], if v.len() > 1 { v[1] } else { v[0] })
+    "${tag[0..p + 4]}$cut${tag[p + 4 + d.len()..tag.len()]}"
+}
+
+pub fn prepare(raw: [u8]) -> Prepared {
+    let src = std.text.from_utf8_lossy(raw)
+    let rules: Map<str, str> = Map.new()
+    // collect and drop the <style> blocks
+    let body = ""
+    let i: u64 = 0
+    loop {
+        let .Some(start) = at(src, "<style", i) else { body.push(src[i..src.len()]); break }
+        let .Some(end) = at(src, "</style>", start) else { body.push(src[i..src.len()]); break }
+        let .Some(gt) = at(src, ">", start) else { break }
+        css_rules(src[gt + 1..end].clone(), mut rules)
+        body.push(src[i..start])
+        i = end + 8
+    }
+    // class="a b" -> style="rules of a and b"; note the top-level groups
+    let out = Prepared {}
+    let text = ""
+    let depth: i64 = 0
+    let styles: Vec<str> = [""] // the style in force at each depth
+    let j: u64 = 0
+    let n = body.len()
+    while j < n {
+        let .Some(ts) = at(body, "<", j) else { text.push(body[j..n]); break }
+        text.push(body[j..ts])
+        let .Some(gt) = at(body, ">", ts) else { text.push(body[ts..n]); break }
+        let te = gt + 1
+        let tag = body[ts..te].clone()
+        j = te
+        if tag.starts_with("<!") || tag.starts_with("<?") { text.push(tag); continue }
+        if tag.starts_with("</") {
+            depth -= 1
+            if styles.len() > 1 { styles.truncate(styles.len() - 1) }
+            text.push(tag)
+            continue
+        }
+        let selfclose = tag.ends_with("/>")
+        if depth == 0 && tag.starts_with("<svg") {
+            let vb = attr(tag, "viewBox")
+            if vb != "" {
+                let parts: Vec<str> = []
+                for p in vb.split(" ") { if p != "" { parts.push(p.clone()) } }
+                if parts.len() == 4 {
+                    out.vb_w = std.num.parse_f64(parts[2]) catch { _ => 1000.0 }
+                    out.vb_h = std.num.parse_f64(parts[3]) catch { _ => 1000.0 }
+                }
+            }
+        }
+        let t2 = tag.clone()
+        let own = ""
+        if at(tag, " class=\"", 0) is .Some(cp) {
+            let cs = cp + 8
+            let ce = cs
+            while ce < tag.len() && tag.byte(ce) != '"' { ce += 1 }
+            let style = ""
+            let classes = tag[cs..ce].clone()
+            for c in classes.split(" ") { if c != "" { style.push(rules.lookup(c) ?? "") } }
+            own = style.clone()
+            t2 = "${tag[0..cp]} style=\"$style\"${tag[ce + 1..tag.len()]}"
+        }
+        if depth == 1 && tag.starts_with("<g") && (tag.byte(2) == ' ' || tag.byte(2) == '>') {
+            let id = attr(tag, "id")
+            if id != "" { out.groups.push(Group { at: text.len() + 2, id, keep: attr(tag, "data-keep-with-group") }) }
+        }
+        let force = "${styles[styles.len() - 1]}$own"
+        if tag.starts_with("<path") { t2 = dashed(t2, force) }
+        text.push(t2)
+        if !selfclose { depth += 1; styles.push(force) }
+    }
+    out.text = text
+    out
+}
+
+// The SVG with the groups of `floor` (-1 = ground) shown, the ground dimmed under a floor, the rest hidden.
+pub fn for_floor(p: Prepared, ground: str, sel_layer: str, floor: i64) -> Vec<u8> {
+    let out = ""
+    let last: u64 = 0
+    for g in p.groups {
+        let is_ground = g.id == ground || g.keep == ground
+        let selected = floor >= 0 && sel_layer != "" && (g.id == sel_layer || g.keep == sel_layer)
+        let add = if selected { "" } else if is_ground { if floor >= 0 { " opacity=\"0.25\"" } else { "" } } else { " display=\"none\"" }
+        if add == "" { continue }
+        out.push(p.text[last..g.at])
+        out.push(add)
+        last = g.at
+    }
+    out.push(p.text[last..p.text.len()])
+    std.bytes.of_str(out)
+}
+
+// Renders the part of the SVG that falls on a w x h screen: the whole SVG covers the pixel box
+// (x0, y0)-(x1, y1) on screen (it can reach outside), fitted like a browser (viewBox, meet).
+pub fn render(data: [u8], w: u64, h: u64, x0: f64, y0: f64, x1: f64, y1: f64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    if w == 0 || h == 0 { return out }
+    let bw = std.num.max(1.0, x1 - x0)
+    let bh = std.num.max(1.0, y1 - y0)
+    let vp = svg.probe_svg_viewport(data, std.f64.round(bw).to_u64(), std.f64.round(bh).to_u64()) catch { _ => return out }
+    let tf = svg.tf_mul(svg.tf_translate(x0, y0), vp.root_tf)
+    let v2 = svg.Viewport { width: w, height: h, root_tf: tf, ref_w: vp.ref_w, ref_h: vp.ref_h }
+    let canvas = svg.canvas_try_new(w, h) catch { _ => return out }
+    let ctx = svg.svg_context_new()
+    svg.render_svg_into(data, v2, svg.pack_premul_rgba(svg.rgba(13u8, 15u8, 12u8, 255u8)), true, mut canvas, mut ctx)
+    svg.canvas_to_rgba8(canvas, mut out)
+    out
+}
+
+test "inline classes and floor groups" {
+    let src = "<svg viewBox=\"0 0 100 50\"><style id=\"s\"> .a { fill:#111 } .b { stroke:#222;stroke-width:2 }</style><g id=\"Ground\"><path class=\"a b\" d=\"M0 0\"/></g><g id=\"Second_Floor\" data-keep-with-group=\"x\"><g id=\"inner\"/></g></svg>"
+    let p = prepare(std.bytes.of_str(src).view_of())
+    assert p.vb_w == 100.0 && p.vb_h == 50.0
+    assert p.text.contains("style=\"fill:#111;stroke:#222;stroke-width:2;\"")
+    assert !p.text.contains("<style")
+    assert p.groups.len() == 2
+    let g = std.text.from_utf8_lossy(for_floor(p, "Ground", "Second_Floor", 0).view_of())
+    assert g.contains("<g opacity=\"0.25\" id=\"Ground\"")
+    assert g.contains("<g id=\"Second_Floor\"")
+    let h = std.text.from_utf8_lossy(for_floor(p, "Ground", "", -1).view_of())
+    assert h.contains("<g display=\"none\" id=\"Second_Floor\"")
+}

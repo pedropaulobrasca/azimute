@@ -1,0 +1,151 @@
+namespace tnl.tiles
+
+// Tile pyramids (maps without an SVG, and floors drawn as tiles): which tiles a picture needs, and the
+// software compositing of the loaded ones, so tiles go through the same "one sharp image" path as the SVG.
+
+pub struct Layer { template: str, opacity: f64 }
+
+// A picture to fill: w x h pixels, its top-left at world pixel (ox, oy), k pixels per world pixel.
+@derive(Copy)
+pub struct View { w: u64, h: u64, ox: f64, oy: f64, k: f64 }
+
+// World pixel box of the map: no tiles outside it.
+@derive(Copy)
+pub struct Bounds { x0: f64 = 0.0, y0: f64 = 0.0, x1: f64 = 0.0, y1: f64 = 0.0 }
+
+pub struct Store {
+    have: Map<str, tnl.work.Pixels> = Map.new() // w = 0: the server has no such tile
+    asked: Set<str> = Set.new()
+}
+
+pub fn url(template: str, z: i64, x: i64, y: i64) -> str {
+    let a = template.clone().replace("{z}", "$z")
+    let b = a.clone().replace("{x}", "$x")
+    b.clone().replace("{y}", "$y")
+}
+
+// The pyramid level for a zoom, like Leaflet: the nearest one, at most the sharpest there is.
+pub fn level(zoom: f64, max_zoom: f64) -> i64 { std.num.clamp(std.f64.round(zoom), 0.0, max_zoom).to_i64() }
+
+// Tile index range (inclusive) that covers the picture inside the map.
+priv fn range(v: View, b: Bounds, size: f64, z: i64) -> (i64, i64, i64, i64) {
+    let ts = size / std.f64.pow(2.0, z.to_f64())
+    let x0 = std.num.max(v.ox, b.x0)
+    let y0 = std.num.max(v.oy, b.y0)
+    let x1 = std.num.min(v.ox + v.w.to_f64() / v.k, b.x1)
+    let y1 = std.num.min(v.oy + v.h.to_f64() / v.k, b.y1)
+    if x1 <= x0 || y1 <= y0 { return (0, 0, -1, -1) }
+    (std.num.max(0, std.f64.floor(x0 / ts).to_i64()), std.num.max(0, std.f64.floor(y0 / ts).to_i64()), std.f64.floor(x1 / ts).to_i64(), std.f64.floor(y1 / ts).to_i64())
+}
+
+pub fn needed(v: View, b: Bounds, size: f64, z: i64, layers: Vec<Layer>) -> Vec<str> {
+    let out: Vec<str> = []
+    let (x0, y0, x1, y1) = range(v, b, size, z)
+    for l in layers {
+        let y = y0
+        while y <= y1 {
+            let x = x0
+            while x <= x1 { out.push(url(l.template, z, x, y)); x += 1 }
+            y += 1
+        }
+    }
+    out
+}
+
+// Paints the loaded tiles over px (RGBA). A pixel nothing painted yet counts as the map background; pixels
+// without any tile stay as they are. A tile still loading shows the blurry part of a coarser one.
+pub fn paint(s: Store, mut px: Vec<u8>, v: View, b: Bounds, size: f64, z: i64, layers: Vec<Layer>) {
+    let (x0, y0, x1, y1) = range(v, b, size, z)
+    for l in layers {
+        let y = y0
+        while y <= y1 {
+            let x = x0
+            while x <= x1 {
+                let dz: i64 = 0
+                while dz <= 3 && dz <= z {
+                    let u = url(l.template, z - dz, x >> dz, y >> dz)
+                    if s.have.get_view_str(u) is .Some(t) {
+                        if t.w > 0 { one(t, mut px, v, size, z, x, y, dz, l.opacity); break }
+                    }
+                    dz += 1
+                }
+                x += 1
+            }
+            y += 1
+        }
+    }
+}
+
+priv fn one(t: view tnl.work.Pixels, mut px: Vec<u8>, v: View, size: f64, z: i64, x: i64, y: i64, dz: i64, opacity: f64) {
+    let ts = size / std.f64.pow(2.0, z.to_f64())
+    let ps = size / std.f64.pow(2.0, (z - dz).to_f64())
+    let left = (x.to_f64() * ts - v.ox) * v.k
+    let top = (y.to_f64() * ts - v.oy) * v.k
+    let sx0 = std.num.max(0.0, std.f64.round(left)).to_u64()
+    let sy0 = std.num.max(0.0, std.f64.round(top)).to_u64()
+    let sx1 = std.num.min(v.w, std.num.max(0.0, std.f64.round(left + ts * v.k)).to_u64())
+    let sy1 = std.num.min(v.h, std.num.max(0.0, std.f64.round(top + ts * v.k)).to_u64())
+    if sx1 <= sx0 || sy1 <= sy0 { return }
+    let tw = t.w.to_f64()
+    let th = t.h.to_f64()
+    let ox = (x >> dz).to_f64() * ps
+    let oy = (y >> dz).to_f64() * ps
+    // source column and weight (0..256) of every target column
+    let cols: Vec<(u64, u32)> = Vec.with_capacity(sx1 - sx0)
+    for i in sx0..sx1 {
+        let u = std.num.clamp(((i.to_f64() + 0.5) / v.k + v.ox - ox) / ps * tw - 0.5, 0.0, tw - 1.0)
+        let f = std.f64.floor(u)
+        cols.push((f.to_u64(), ((u - f) * 256.0).to_u32()))
+    }
+    let op = std.f64.round(opacity * 256.0).to_u32()
+    let src = t.px.view_of()
+    for j in sy0..sy1 {
+        let q = std.num.clamp(((j.to_f64() + 0.5) / v.k + v.oy - oy) / ps * th - 0.5, 0.0, th - 1.0)
+        let fy = std.f64.floor(q)
+        let r0 = fy.to_u64() * t.w * 4
+        let r1 = std.num.min(fy.to_u64() + 1, t.h - 1) * t.w * 4
+        let wy = ((q - fy) * 256.0).to_u32()
+        let d = (j * v.w + sx0) * 4
+        for i in 0..cols.len() {
+            let (c0, wx) = cols[i]
+            let a0 = c0 * 4
+            let a1 = std.num.min(c0 + 1, t.w - 1) * 4
+            let w00 = (256 - wx) * (256 - wy)
+            let w10 = wx * (256 - wy)
+            let w01 = (256 - wx) * wy
+            let w11 = wx * wy
+            let al = (src[r0 + a0 + 3].to_u32() * w00 + src[r0 + a1 + 3].to_u32() * w10 + src[r1 + a0 + 3].to_u32() * w01 + src[r1 + a1 + 3].to_u32() * w11) >> 16
+            let cov = (al * op) >> 8 // 0..255
+            let empty = px[d + 3] == 0
+            for k in 0..3 {
+                let col = (src[r0 + a0 + k].to_u32() * w00 + src[r0 + a1 + k].to_u32() * w10 + src[r1 + a0 + k].to_u32() * w01 + src[r1 + a1 + k].to_u32() * w11) >> 16
+                let under = if empty { if k == 0 { 13u32 } else if k == 1 { 15u32 } else { 12u32 } } else { px[d + k].to_u32() }
+                px[d + k] = ((col * cov + under * (255 - cov)) / 255).to_u8()
+            }
+            px[d + 3] = 255u8
+            d += 4
+        }
+    }
+}
+
+test "tiles: levels, range and compositing" {
+    assert level(3.25, 6.0) == 3
+    assert level(7.0, 6.0) == 6
+    assert url("a/{z}/{x}/{y}.png", 2, 1, 3) == "a/2/1/3.png"
+    let v = View { w: 8, h: 4, ox: 0.0, oy: 0.0, k: 1.0 }
+    let b = Bounds { x1: 8.0, y1: 4.0 }
+    let layers: Vec<Layer> = [Layer { template: "{z}/{x}/{y}", opacity: 0.5 }]
+    // level 0, 4 px tiles: 2 columns (the box edge touches a third), row 0 and 1
+    assert needed(v, b, 4.0, 0, layers).len() == 6
+    let s = Store {}
+    s.have.insert("0/1/0", tnl.work.Pixels { w: 1, h: 1, px: [213u8, 15u8, 12u8, 255u8] })
+    let px = Vec.filled(8 * 4 * 4, 0u8)
+    paint(s, mut px, v, b, 4.0, 0, layers)
+    assert px[3] == 0u8 // no tile: untouched
+    assert px[4 * 4 + 3] == 255u8
+    assert px[4 * 4] >= 111u8 && px[4 * 4] <= 114u8 // half of 213 over 13
+    // level 1 falls back to the level 0 tile
+    let p2 = Vec.filled(8 * 4 * 4, 0u8)
+    paint(s, mut p2, v, b, 4.0, 1, layers)
+    assert p2[4 * 4 + 3] == 255u8
+}

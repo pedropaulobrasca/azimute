@@ -1,0 +1,129 @@
+namespace tnl.host
+
+// The game's folders, the screenshot watcher and the saved state. Only files the game writes itself
+// are read (screenshot names, logs); nothing touches the game process.
+
+priv fn dir_ok(p: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(p) ?? false }
+
+pub fn screenshots_dir(cfg: tnl.config.Config) -> str needs { std.sys.Fs, std.sys.Env } {
+    if cfg.screenshots_path != "" { return cfg.screenshots_path.clone() }
+    let home = std.sys.Env.var("USERPROFILE") ?? "C:\\Users\\Public"
+    for docs in ["$home\\Documents", "$home\\OneDrive\\Documents", "$home\\OneDrive\\Documentos"] {
+        let p = "$docs\\Escape from Tarkov\\Screenshots"
+        if dir_ok(p) { return p }
+    }
+    "$home\\Documents\\Escape from Tarkov\\Screenshots"
+}
+
+// "path"  "D:\\SteamLibrary" lines of Steam's libraryfolders.vdf
+priv fn steam_libraries(vdf: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for line in vdf.lines() {
+        let t = line.trim()
+        if !t.starts_with("\"path\"") { continue }
+        let rest = t[6..t.len()].trim()
+        if rest.len() < 2 || !rest.starts_with("\"") { continue }
+        let inner = rest[1..rest.len() - 1].clone()
+        out.push(inner.replace("\\\\", "\\").clone())
+    }
+    out
+}
+
+pub fn logs_dir(cfg: tnl.config.Config) -> str needs { std.sys.Fs, std.sys.Env } {
+    if cfg.logs_path != "" { return cfg.logs_path.clone() }
+    let cands: Vec<str> = []
+    for vdf_path in ["C:\\Program Files (x86)\\Steam\\steamapps\\libraryfolders.vdf", "C:\\Program Files\\Steam\\steamapps\\libraryfolders.vdf"] {
+        let vdf = std.sys.Fs.read_text(vdf_path) catch { _ => continue }
+        for lib in steam_libraries(vdf) {
+            cands.push("$lib\\steamapps\\common\\Escape from Tarkov\\build\\Logs")
+            cands.push("$lib\\steamapps\\common\\Escape from Tarkov\\Logs")
+        }
+    }
+    let local = std.sys.Env.var("LOCALAPPDATA") ?? ""
+    if local != "" { cands.push("$local\\Temp\\Battlestate Games\\EFT\\Logs") }
+    cands.push("C:\\Battlestate Games\\EFT\\Logs")
+    cands.push("C:\\Battlestate Games\\Escape from Tarkov\\Logs")
+    for c in cands { if dir_ok(c) { return c.clone() } }
+    cands[cands.len() - 1].clone()
+}
+
+priv fn dt_ms(d: std.time.DateTime) -> i64 {
+    let days = tnl.logs.civil_days(d.date.year.to_i64(), d.date.month.to_i64(), d.date.day.to_i64())
+    ((days * 24 + d.time.hour.to_i64()) * 60 + d.time.minute.to_i64()) * 60000
+}
+
+// Local time minus UTC, in ms (the game logs local time).
+pub fn tz_offset_ms() -> i64 needs { std.sys.Clock } {
+    let now = std.time.Timestamp { ns: std.time.wall_ns() }
+    let l = std.time.local(now) catch { _ => return 0 }
+    let u = std.time.utc(now)
+    dt_ms(l) - dt_ms(u)
+}
+
+pub fn now_ms() -> u64 needs { std.sys.Clock } { (std.time.wall_ns() / 1000000).to_u64() }
+
+// ---------------------------------------------------------------- screenshots
+
+pub struct Shots {
+    dir: str = ""
+    seen: Set<str> = Set.new()
+    mtime: i64 = -1
+    primed: bool = false
+    pending_delete: Vec<(str, u64)> = [] // path, tries
+}
+
+// New game screenshots since the last call: their names give the position. The folder's mtime
+// changes when a file is added, so the folder is listed only then.
+pub fn poll_shots(mut s: Shots, mut l: tnl.live.Live, cfg: tnl.config.Config, now: u64) needs { std.sys.Fs } {
+    if s.pending_delete.len() > 0 {
+        let left: Vec<(str, u64)> = []
+        for (p, tries) in s.pending_delete {
+            std.sys.Fs.remove(p) catch { _ => { if tries < 10 { left.push((p.clone(), tries + 1)) } } }
+        }
+        s.pending_delete = left
+    }
+    let st = std.sys.Fs.stat(s.dir) catch { _ => { s.primed = false; return } }
+    if st.modified.ns == s.mtime { return }
+    s.mtime = st.modified.ns
+    let entries = std.sys.Fs.list(s.dir) catch { _ => return }
+    let first = !s.primed
+    s.primed = true
+    for e in entries {
+        if s.seen.contains(e.name) || !tnl.shot.is_game_shot(e.name) { continue }
+        s.seen.insert(e.name.clone())
+        if first { continue } // what was there before the app started is old
+        let .Some(p) = tnl.shot.parse(e.name) else { continue }
+        tnl.live.set_player(mut l, cfg.player_name, p.x, p.y, p.z, .Some(p.yaw), "", "screenshot", now)
+        if cfg.delete_screenshots { s.pending_delete.push((std.path.join(s.dir, e.name), 0)) }
+    }
+}
+
+// ---------------------------------------------------------------- saved state
+
+pub fn load_state() -> tnl.live.Live needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(tnl.state.FILE) catch { _ => "" }
+    tnl.live.from_saved(tnl.state.parse(text))
+}
+
+pub fn save_state(l: tnl.live.Live) needs { std.sys.Fs } {
+    std.sys.Fs.make_dir_all("cache") catch { _ => {} }
+    let text = std.json.encode(tnl.live.to_saved(l))
+    std.sys.Fs.write_atomic(tnl.state.FILE, std.bytes.of_str(text).view_of()) catch { _ => {} }
+}
+
+pub fn load_config() -> tnl.config.Config needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(tnl.config.FILE) catch { _ => "" }
+    tnl.config.parse(text)
+}
+
+pub fn save_config(c: tnl.config.Config) -> bool needs { std.sys.Fs } {
+    let text = std.json.encode(c)
+    std.sys.Fs.write_atomic(tnl.config.FILE, std.bytes.of_str(text).view_of()) catch { _ => return false }
+    true
+}
+
+test "steam library paths" {
+    let libs = steam_libraries("\"libraryfolders\"\n{\n\t\"0\"\n\t{\n\t\t\"path\"\t\t\"C:\\\\Program Files (x86)\\\\Steam\"\n\t}\n\t\"1\" { \"path\" \"D:\\\\SteamLibrary\" }\n}")
+    assert libs.len() == 1 || libs.len() == 2
+    assert libs[0] == "C:\\Program Files (x86)\\Steam"
+}

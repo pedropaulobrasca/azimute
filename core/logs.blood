@@ -1,0 +1,637 @@
+namespace tnl.logs
+
+// Game log watcher: current map, raid status, transits, quests, group, control keys and flea news.
+// Reads only the text logs the game writes itself (Logs/log_<session>/*.log), like the web version.
+
+// Name lookups from the tarkov.dev map data (scene bundle and nameId to normalizedName, raid length).
+pub struct Lookup {
+    by_scene: Map<str, str> = Map.new()
+    by_name_id: Map<str, str> = Map.new()
+    raid_minutes: Map<str, u64> = Map.new()
+}
+
+pub struct Block { head: str, body: Vec<str>, ts: u64 }
+
+@derive(std.Default)
+pub struct Tail {
+    channel: str = ""
+    file: str = ""
+    offset: u64 = 0
+    partial: str = ""
+    ts: u64 = 0
+    block: Option<Block> = .None
+}
+
+@derive(Copy)
+pub struct Clock { started_at: u64 = 0, duration_min: u64 = 0 }
+
+pub struct Watch {
+    base: str = ""
+    session: str = ""
+    tails: Vec<Tail> = []
+    active: bool = false
+    raid_map: str = ""
+    short_id: str = ""
+    reconnect: bool = false
+    seen: Map<str, Clock> = Map.new()
+    last_raid_id: str = ""
+    profile: str = ""
+    pmc: str = ""
+    scav: str = ""
+    player_name: str = ""
+}
+
+// ---------------------------------------------------------------- small text helpers
+
+// The text after `marker`, or .None.
+pub fn after(line: str, marker: str) -> Option<str> {
+    let i = line.find(marker) catch { _ => return .None }
+    .Some(line[(i + marker.len())..line.len()].clone())
+}
+
+// The text before the first `delim` (all of it when missing).
+pub fn until(s: str, delim: str) -> str {
+    let i = s.find(delim) catch { _ => return s.clone() }
+    s[0..i].clone()
+}
+
+priv fn is_hex(c: u8) -> bool { (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') }
+
+priv fn hex_val(c: u8) -> u64 { if c <= '9' { (c - '0').to_u64() } else { (c - 'a').to_u64() + 10 } }
+
+priv fn hex_char(v: u64) -> str {
+    match v { 0 => "0", 1 => "1", 2 => "2", 3 => "3", 4 => "4", 5 => "5", 6 => "6", 7 => "7", 8 => "8", 9 => "9", 10 => "a", 11 => "b", 12 => "c", 13 => "d", 14 => "e", _ => "f" }
+}
+
+// A 24-digit hex profile id plus or minus one (the Scav profile is the PMC id + 1).
+pub fn id_step(id: str, up: bool) -> str {
+    let digits: Vec<u64> = []
+    for i in 0..id.len() { digits.push(hex_val(id.byte(i))) }
+    let i = digits.len()
+    loop {
+        if i == 0 { break }
+        i -= 1
+        if up {
+            if digits[i] == 15 { digits[i] = 0 } else { digits[i] = digits[i] + 1; break }
+        } else {
+            if digits[i] == 0 { digits[i] = 15 } else { digits[i] = digits[i] - 1; break }
+        }
+    }
+    let out = ""
+    for d in digits { out.push(hex_char(d)) }
+    out
+}
+
+// "Profileid: <24 hex>" anywhere in the line.
+pub fn profile_id(line: str) -> str {
+    let rest = after(line, "Profileid: ") ?? ""
+    if rest.len() < 24 { return "" }
+    let id = rest[0..24].clone()
+    for i in 0..24u64 { if !is_hex(id.byte(i)) { return "" } }
+    id
+}
+
+priv fn digit(c: u8) -> bool { c >= '0' && c <= '9' }
+
+// Digits a..b of a line as a number.
+priv fn num(line: str, a: u64, b: u64) -> i64 {
+    let v: i64 = 0
+    for k in a..b { v = v * 10 + (line.byte(k) - '0').to_i64() }
+    v
+}
+
+// Days since 1970-01-01 of a calendar date (H. Hinnant's algorithm).
+pub fn civil_days(y0: i64, m: i64, d: i64) -> i64 {
+    let y = if m <= 2 { y0 - 1 } else { y0 }
+    let era = (if y >= 0 { y } else { y - 399 }) / 400
+    let yoe = y - era * 400
+    let mp = if m > 2 { m - 3 } else { m + 9 }
+    let doy = (153 * mp + 2) / 5 + d - 1
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+    era * 146097 + doe - 719468
+}
+
+// Local-time "YYYY-MM-DD HH:MM:SS.mmm" at the start of a log line -> ms since the epoch.
+pub fn line_ts(line: str, tz_ms: i64) -> Option<u64> {
+    if line.len() < 23 { return .None }
+    for i in 0..23u64 {
+        let c = line.byte(i)
+        let ok = match i { 4 => c == '-', 7 => c == '-', 10 => c == ' ', 13 => c == ':', 16 => c == ':', 19 => c == '.', _ => digit(c) }
+        if !ok { return .None }
+    }
+    let days = civil_days(num(line, 0, 4), num(line, 5, 7), num(line, 8, 10))
+    let ms = ((days * 86400 + num(line, 11, 13) * 3600 + num(line, 14, 16) * 60 + num(line, 17, 19)) * 1000) + num(line, 20, 23) - tz_ms
+    if ms < 0 { return .None }
+    .Some(ms.to_u64())
+}
+
+// True when the line starts a new log entry ("YYYY-MM-DD HH:MM:SS.mmm|").
+priv fn is_entry(line: str) -> bool { line.len() > 23 && line.byte(23) == '|' && line_ts(line, 0).is_some() }
+
+// Unity key names to what the keyboard says.
+pub fn key_name(k: str) -> str {
+    match k {
+        "SysReq" => "PrtScn",
+        "Print" => "PrtScn",
+        "Pause" => "Pause",
+        "BackQuote" => "`",
+        "Return" => "Enter",
+        _ => {
+            if k.len() == 6 && k.starts_with("Alpha") { k[5..6].clone() }
+            else if k.starts_with("Keypad") { "Num ${k[6..k.len()]}" }
+            else { k.clone() }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- profiles (PMC or Scav)
+
+pub fn learn_scav(mut w: Watch, id: str) {
+    if id == "" || w.scav == id { return }
+    w.scav = id.clone()
+    w.pmc = id_step(id, false)
+}
+
+pub fn side_of(mut w: Watch, id: str) -> str {
+    if id == "" { return "" }
+    if id == w.scav { return "scav" }
+    if id == w.pmc { return "pmc" }
+    if w.pmc != "" && id == id_step(w.pmc, true) { learn_scav(mut w, id); return "scav" }
+    if w.scav != "" && id == id_step(w.scav, false) { w.pmc = id.clone(); return "pmc" }
+    ""
+}
+
+// ---------------------------------------------------------------- raid
+
+priv fn set_raid(mut w: Watch, mut l: tnl.live.Live, status: str, map: str, initial: bool, clock: Clock, countdown: bool) {
+    let side = side_of(mut w, w.profile)
+    l.raid = tnl.live.Raid {
+        status: status.clone()
+        map: if map == "" { l.map.clone() } else { map.clone() }
+        short_id: w.short_id.clone()
+        reconnect: w.reconnect
+        countdown
+        started_at: clock.started_at
+        duration_min: clock.duration_min
+        side
+    }
+    if status == "ended" {
+        // ready checks are per raid
+        let any = false
+        l.group.for_each { _, g => if g.ready { any = true } }
+        if any {
+            let g2: Map<str, tnl.live.Member> = Map.new()
+            l.group.for_each { k, g => g2.insert(k.clone(), tnl.live.Member { side: g.side.clone(), level: g.level, ready: false, ts: g.ts }) }
+            l.group = g2
+            if !initial { l.events.push(tnl.live.Ev.Group) }
+        }
+    }
+    if !initial { l.events.push(tnl.live.Ev.Raid) }
+}
+
+priv fn clock_now(w: Watch) -> Clock {
+    if w.reconnect && w.short_id != "" { w.seen.lookup(w.short_id) ?? Clock {} } else { Clock {} }
+}
+
+priv fn map_from_log(mut l: tnl.live.Live, map: str, initial: bool) {
+    if initial { l.map = tnl.live.normalize_map(map) } else { tnl.live.set_map(mut l, map, "log") }
+}
+
+pub fn app_line(mut w: Watch, mut l: tnl.live.Live, look: Lookup, line: str, initial: bool, ts: u64) {
+    if line.contains("Session mode: ") {
+        let m = until(after(line, "Session mode: ") ?? "", " ").trim().lower()
+        let mode = if m == "pve" { "pve" } else { "regular" }
+        if mode != l.game_mode {
+            l.game_mode = mode.clone()
+            l.events.push(tnl.live.Ev.Mode { mode })
+        }
+    } else if line.contains("scene preset path:") {
+        let p = until(after(line, "scene preset path:") ?? "", " ").lower()
+        if p.starts_with("maps/") && p.ends_with(".bundle") {
+            if look.by_scene.lookup(p) is .Some(map) {
+                w.raid_map = map.clone()
+                set_raid(mut w, mut l, "loading", tnl.live.normalize_map(map), initial, Clock {}, false)
+                map_from_log(mut l, map, initial)
+            }
+        }
+    } else if line.contains("TRACE-NetworkGameCreate profileStatus") && line.contains("Location: ") {
+        let loc = until(after(line, "Location: ") ?? "", ",").trim().lower()
+        // "shortId: TCMHJN" names the match; the same one again means a reconnect to that raid
+        let sid = until(after(line, "shortId: ") ?? "", " ")
+        let short = if sid.len() >= 4 && sid.len() <= 8 { until(sid, ",").clone() } else { "" }
+        w.profile = profile_id(line)
+        w.reconnect = short != "" && w.seen.contains(short)
+        w.short_id = short.clone()
+        if short != "" && !w.seen.contains(short) { w.seen.insert(short.clone(), Clock {}) }
+        if look.by_name_id.lookup(loc) is .Some(map) {
+            w.raid_map = map.clone()
+            set_raid(mut w, mut l, "matching", tnl.live.normalize_map(map), initial, Clock {}, false)
+            map_from_log(mut l, map, initial)
+        }
+    } else if line.contains("[Transit]") && line.contains("RaidId:") && line.contains("Locations:") {
+        // "Locations:Customs -> RezervBase -> ": the last entry is the map being entered
+        let raid_id = until(after(line, "RaidId:") ?? "", " ")
+        let chain = (after(line, "Locations:") ?? "").split("->")
+        let last = ""
+        for c in chain { let t = c.trim(); if t != "" { last = t.clone() } }
+        if raid_id != w.last_raid_id {
+            w.last_raid_id = raid_id.clone()
+            if !initial { tnl.live.reset_trail(mut l) }
+        }
+        if look.by_name_id.lookup(last.lower()) is .Some(map) {
+            w.raid_map = map.clone()
+            map_from_log(mut l, map, initial)
+        }
+    } else if line.contains("PlayerSpawnEvent") {
+        // spawned; the raid clock starts at GameStarted. A new raid starts with an empty trail, a reconnect keeps it
+        let st = if w.reconnect { "started" } else { "starting" }
+        set_raid(mut w, mut l, st, l.map.clone(), initial, clock_now(w), false)
+        if !initial && !w.reconnect { tnl.live.reset_trail(mut l) }
+    } else if line.contains("application|GameStarting") {
+        set_raid(mut w, mut l, "starting", l.map.clone(), initial, clock_now(w), true)
+    } else if line.contains("application|GameStarted") {
+        let clock = clock_now(w)
+        if clock.started_at == 0 {
+            let dur = look.raid_minutes.lookup(w.raid_map) ?? (look.raid_minutes.lookup(l.map) ?? 0)
+            clock = Clock { started_at: ts, duration_min: dur }
+            if w.short_id != "" { w.seen.insert(w.short_id.clone(), clock) }
+        }
+        set_raid(mut w, mut l, "started", l.map.clone(), initial, clock, false)
+    } else if line.contains("savage/regenerate") {
+        // a new Scav is asked for after a Scav raid: the last raid's profile is the Scav
+        if w.profile != "" && side_of(mut w, w.profile) != "scav" { learn_scav(mut w, w.profile) }
+    } else if line.contains("UserMatchOver") || line.contains("CompleteSelectedProfile") || line.contains("Network game matching aborted") || line.contains("Network game matching cancelled") {
+        if l.raid.status != "ended" { set_raid(mut w, mut l, "ended", l.map.clone(), initial, Clock {}, false) }
+    }
+}
+
+pub fn backend_line(mut w: Watch, mut l: tnl.live.Live, line: str, initial: bool) {
+    if line.contains("client/match/local/end") && l.raid.status != "ended" {
+        set_raid(mut w, mut l, "ended", l.map.clone(), initial, Clock {}, false)
+    }
+}
+
+// "templateId": "<24 hex> description|successMessageText|failMessageText"
+pub fn quest_of(line: str) -> Option<(str, str)> {
+    let rest = after(line, "\"templateId\":") ?? ""
+    let r = rest.trim()
+    if !r.starts_with("\"") || r.len() < 27 { return .None }
+    let id = r[1..25].clone()
+    for i in 0..24u64 { if !is_hex(id.byte(i)) { return .None } }
+    if r.byte(25) != ' ' { return .None }
+    let kind = until(r[26..r.len()].clone(), "\"")
+    let status = match kind { "description" => "started", "successMessageText" => "completed", "failMessageText" => "failed", _ => "" }
+    if status == "" { return .None }
+    .Some((id, status))
+}
+
+pub fn push_line(mut l: tnl.live.Live, line: str, initial: bool, ts: u64) {
+    let .Some((id, status)) = quest_of(line) else { return }
+    if l.quests.lookup(id) is .Some(prev) { if prev.ts >= ts { return } }
+    l.quests.insert(id.clone(), tnl.state.Quest { status: status.clone(), ts })
+    l.dirty = true
+    if !initial { l.events.push(tnl.live.Ev.Quest { id, status }) }
+}
+
+// ---------------------------------------------------------------- multi-line entries (JSON bodies)
+
+priv fn wants_block(line: str) -> bool { line.contains("Got notification | ") || line.contains("Control settings:") }
+
+priv fn feed_block(mut w: Watch, mut l: tnl.live.Live, ti: u64, line: str, initial: bool) {
+    if is_entry(line) {
+        flush_block(mut w, mut l, ti, initial, true)
+        if wants_block(line) { w.tails[ti].block = .Some(Block { head: line.clone(), body: [], ts: w.tails[ti].ts }) }
+    } else if w.tails[ti].block is .Some(b) {
+        let nb = Block { head: b.head.clone(), body: b.body.clone(), ts: b.ts }
+        nb.body.push(line.clone())
+        w.tails[ti].block = .Some(nb)
+    }
+}
+
+// Parses the pending block. With force=false (end of a read) it waits while the JSON is incomplete.
+priv fn flush_block(mut w: Watch, mut l: tnl.live.Live, ti: u64, initial: bool, force: bool) {
+    let .Some(b) = w.tails[ti].block.clone() else { return }
+    if b.body.is_empty() {
+        if force { w.tails[ti].block = .None }
+        return
+    }
+    let text = std.text.join(b.body, "\n")
+    let doc = std.json.Doc.parse(text) catch {
+        _ => {
+            if force { w.tails[ti].block = .None }
+            return
+        }
+    }
+    w.tails[ti].block = .None
+    handle_block(mut w, mut l, b.head, doc.root(), initial, b.ts)
+}
+
+priv fn str_of(n: std.json.DocNode, key: str) -> str {
+    if n.get(key) is .Some(v) { v.as_str() ?? "" } else { "" }
+}
+
+// Players (nickname, side, level) anywhere in a group notification, a few levels deep.
+priv fn find_players(n: std.json.DocNode, mut out: Vec<(str, str, Option<u64>)>, depth: u64) {
+    if depth > 5 { return }
+    if n.is_object() {
+        let nick = str_of(n, "Nickname")
+        let side = str_of(n, "Side")
+        let lvl: Option<u64> = if n.get("Level") is .Some(v) { v.as_u64() } else { .None }
+        if nick != "" && (side != "" || lvl.is_some()) { out.push((nick, side, lvl)) }
+        let it = n.fields()
+        loop {
+            let .Some(f) = it.next(n) else { break }
+            if f.value.is_object() || f.value.is_array() { find_players(f.value, mut out, depth + 1) }
+        }
+    } else if n.is_array() {
+        let it = n.elems()
+        loop {
+            let .Some(e) = it.next(n) else { break }
+            if e.is_object() || e.is_array() { find_players(e, mut out, depth + 1) }
+        }
+    }
+}
+
+priv fn handle_block(mut w: Watch, mut l: tnl.live.Live, head: str, j: std.json.DocNode, initial: bool, ts: u64) {
+    if head.contains("Control settings:") {
+        // which keys take a screenshot: without one there is no position
+        let keys: Vec<str> = []
+        if j.get("keyBindings") is .Some(binds) {
+            let it = binds.elems()
+            loop {
+                let .Some(b) = it.next(binds) else { break }
+                if str_of(b, "keyName") != "MakeScreenshot" { continue }
+                if b.get("variants") is .Some(vars) {
+                    let vi = vars.elems()
+                    loop {
+                        let .Some(v) = vi.next(vars) else { break }
+                        if v.get("keyCode") is .Some(codes) {
+                            let names: Vec<str> = []
+                            let ci = codes.elems()
+                            loop {
+                                let .Some(c) = ci.next(codes) else { break }
+                                names.push(key_name(c.as_str() ?? ""))
+                            }
+                            if names.len() > 0 { keys.push(std.text.join(names, "+")) }
+                        }
+                    }
+                }
+            }
+        }
+        l.screenshot_keys = .Some(keys)
+        if !initial { l.events.push(tnl.live.Ev.Controls) }
+        return
+    }
+    let kind = (after(head, "Got notification | ") ?? "").trim()
+    if kind == "ChatMessageReceived" {
+        if initial { return }
+        let .Some(msg) = j.get("message") else { return }
+        let tpl = str_of(msg, "templateId")
+        if tpl == "5bdabfb886f7743e152e867e 0" {
+            let .Some(sd) = msg.get("systemData") else { return }
+            let count = if sd.get("itemCount") is .Some(c) { c.as_u64() ?? 1 } else { 1 }
+            l.events.push(tnl.live.Ev.Flea { kind: "sold", item: str_of(sd, "soldItem"), count, buyer: str_of(sd, "buyerNickname") })
+        } else if tpl == "5bdabfe486f7743e1665df6e 0" {
+            let item = ""
+            let count: u64 = 1
+            if msg.get("items") is .Some(items) {
+                if items.get("data") is .Some(data) {
+                    if data.at(0) is .Some(first) {
+                        item = str_of(first, "_tpl")
+                        if first.get("upd") is .Some(upd) { if upd.get("StackObjectsCount") is .Some(c) { count = c.as_u64() ?? 1 } }
+                    }
+                }
+            }
+            l.events.push(tnl.live.Ev.Flea { kind: "expired", item, count, buyer: "" })
+        }
+        return
+    }
+    if !kind.starts_with("GroupMatch") { return }
+    if kind == "GroupMatchWasRemoved" { set_group(mut l, Map.new(), initial); return }
+    if kind == "GroupMatchUserLeave" {
+        // without a nickname it was us who left
+        let nick = str_of(j, "Nickname")
+        if nick == "" || nick == "You" { set_group(mut l, Map.new(), initial); return }
+        let g = l.group.clone()
+        g.remove(nick)
+        set_group(mut l, g, initial)
+        return
+    }
+    let ready = kind == "GroupMatchRaidReady"
+    let g = l.group.clone()
+    let found: Vec<(str, str, Option<u64>)> = []
+    find_players(j, mut found, 0)
+    for (nick, side, lvl) in found {
+        let prev = g.lookup(nick) ?? tnl.live.Member {}
+        g.insert(nick.clone(), tnl.live.Member {
+            side: if side != "" { side.clone() } else { prev.side.clone() }
+            level: if lvl.is_some() { lvl } else { prev.level }
+            ready: ready || prev.ready
+            ts
+        })
+        // our own entry tells our level (when the in-game nickname is the configured player name)
+        if !initial && w.player_name != "" && nick.lower() == w.player_name.lower() {
+            if lvl is .Some(v) {
+                if v > 0 && l.level != .Some(v) {
+                    l.level = .Some(v)
+                    l.dirty = true
+                    l.events.push(tnl.live.Ev.Level)
+                }
+            }
+        }
+    }
+    set_group(mut l, g, initial)
+}
+
+priv fn set_group(mut l: tnl.live.Live, move g: Map<str, tnl.live.Member>, initial: bool) {
+    l.group = g
+    if !initial { l.events.push(tnl.live.Ev.Group) }
+}
+
+// ---------------------------------------------------------------- files
+
+priv fn channel_of(name: str) -> str {
+    let n = name.lower()
+    if !n.ends_with(".log") { return "" }
+    if n.contains("application") { return "application" }
+    if n.contains("push-notifications") { return "push" }
+    if n.contains("backend") { return "backend" }
+    ""
+}
+
+priv fn mtime(path: str) -> i64 needs { std.sys.Fs } { (std.sys.Fs.stat(path) catch { _ => return 0 }).modified.ns }
+
+// The newest "log_*" session folder.
+pub fn newest_session(base: str) -> str needs { std.sys.Fs } {
+    let entries = std.sys.Fs.list(base) catch { _ => return "" }
+    let best = ""
+    let best_t: i64 = 0
+    for e in entries {
+        if !(e.kind is .Dir) || !e.name.starts_with("log_") { continue }
+        let t = mtime(std.path.join(base, e.name))
+        if best == "" || t > best_t { best = e.name.clone(); best_t = t }
+    }
+    best
+}
+
+// The newest file of a channel in a session folder.
+pub fn newest_file(folder: str, channel: str) -> str needs { std.sys.Fs } {
+    let entries = std.sys.Fs.list(folder) catch { _ => return "" }
+    let best = ""
+    let best_t: i64 = 0
+    for e in entries {
+        if channel_of(e.name) != channel { continue }
+        let t = mtime(std.path.join(folder, e.name))
+        if best == "" || t > best_t { best = e.name.clone(); best_t = t }
+    }
+    best
+}
+
+// New text of a log file since the last read, as whole lines.
+priv fn read_new(mut t: Tail) -> Vec<str> needs { std.sys.Fs } {
+    let size = (std.sys.Fs.stat(t.file) catch { _ => return [] }).len
+    if size < t.offset { t.offset = 0 }
+    if size == t.offset { return [] }
+    let fd = std.sys.Fs.open(t.file, .Read) catch { _ => return [] }
+    let buf = std.bytes.Bytes.with_capacity(size - t.offset)
+    let got = std.sys.Fs.read_at(fd, t.offset, size - t.offset, mut buf) catch { _ => 0 }
+    std.sys.Fs.close(move fd) catch { _ => {} }
+    t.offset += got
+    let text = t.partial.clone()
+    text.push(std.text.from_utf8_lossy(buf.view_of()))
+    let lines = text.split("\n")
+    t.partial = lines.pop() ?? ""
+    let out: Vec<str> = []
+    for ln in lines { out.push(if ln.ends_with("\r") { ln[0..(ln.len() - 1)].clone() } else { ln.clone() }) }
+    out
+}
+
+// Reads what is new in the newest session's logs. The first read of a file replays history silently.
+pub fn poll(mut w: Watch, mut l: tnl.live.Live, look: Lookup, tz_ms: i64) needs { std.sys.Fs } {
+    if w.base == "" { w.active = false; return }
+    let folder = newest_session(w.base)
+    if folder == "" { w.active = false; return }
+    let folder_path = std.path.join(w.base, folder)
+    if w.session != folder_path {
+        if w.session != "" { set_group(mut l, Map.new(), false) } // the game restarted: no group yet
+        w.session = folder_path.clone()
+    }
+    w.active = true
+    let channels = ["application", "push", "backend"]
+    for ch in channels {
+        let file = newest_file(folder_path, ch)
+        if file == "" { continue }
+        let full = std.path.join(folder_path, file)
+        let ti = w.tails.find_index { t => t.channel == ch } ?? std.u64.MAX
+        let initial = ti == std.u64.MAX
+        if initial {
+            w.tails.push(Tail { channel: ch.clone(), file: full.clone() })
+            ti = w.tails.len() - 1
+        } else if w.tails[ti].file != full {
+            w.tails[ti] = Tail { channel: ch.clone(), file: full.clone() }
+        }
+        let map_before = l.map.clone()
+        let t = std.mem.take(mut w.tails[ti])
+        let lines = read_new(mut t)
+        w.tails[ti] = t
+        for line in lines {
+            let ts = line_ts(line, tz_ms) ?? w.tails[ti].ts
+            w.tails[ti].ts = ts
+            if ch != "backend" { feed_block(mut w, mut l, ti, line, initial) }
+            if ch == "application" { app_line(mut w, mut l, look, line, initial, ts) }
+            else if ch == "backend" { backend_line(mut w, mut l, line, initial) }
+            else { push_line(mut l, line, initial, ts) }
+        }
+        flush_block(mut w, mut l, ti, initial, false)
+        if initial && ch == "application" && l.map != "" && l.map != map_before {
+            l.events.push(tnl.live.Ev.Map { map: l.map.clone(), source: "log" })
+        }
+    }
+}
+
+// PMC and Scav profile ids learned from every session's application log.
+pub fn scan_profiles(mut w: Watch) needs { std.sys.Fs } {
+    let entries = std.sys.Fs.list(w.base) catch { _ => return }
+    let ids: Vec<str> = []
+    for e in entries {
+        if !(e.kind is .Dir) || !e.name.starts_with("log_") { continue }
+        let folder = std.path.join(w.base, e.name)
+        let file = newest_file(folder, "application")
+        if file == "" { continue }
+        let text = std.sys.Fs.read_text(std.path.join(folder, file)) catch { _ => continue }
+        let last = ""
+        for line in text.lines() {
+            if line.contains("TRACE-NetworkGameCreate") {
+                let id = profile_id(line)
+                if id != "" { last = id.clone(); if !ids.contains(id) { ids.push(id) } }
+            } else if line.contains("savage/regenerate") && last != "" {
+                learn_scav(mut w, last)
+            }
+        }
+    }
+    // two ids one apart: the higher one is the Scav
+    for id in ids {
+        let up = id_step(id, true)
+        if ids.contains(up) { learn_scav(mut w, up) }
+    }
+}
+
+// Quest history from the push logs of all earlier sessions, oldest first.
+pub fn scan_quests(w: Watch, mut l: tnl.live.Live, tz_ms: i64) -> u64 needs { std.sys.Fs } {
+    let entries = std.sys.Fs.list(w.base) catch { _ => return 0 }
+    let folders: Vec<(i64, str)> = []
+    for e in entries {
+        if !(e.kind is .Dir) || !e.name.starts_with("log_") { continue }
+        let p = std.path.join(w.base, e.name)
+        folders.push((mtime(p), p))
+    }
+    folders.sort_by { a, b => a.0.cmp(b.0) }
+    let count: u64 = 0
+    for (_, folder) in folders {
+        let file = newest_file(folder, "push")
+        if file == "" { continue }
+        let text = std.sys.Fs.read_text(std.path.join(folder, file)) catch { _ => continue }
+        let ts: u64 = 0
+        for line in text.lines() {
+            ts = line_ts(line, tz_ms) ?? ts
+            if quest_of(line).is_some() { push_line(mut l, line, true, ts); count += 1 }
+        }
+    }
+    count
+}
+
+test "log text helpers" {
+    assert id_step("63e86bad666a2fe65703202f", true) == "63e86bad666a2fe657032030"
+    assert id_step("63e86bad666a2fe657032030", false) == "63e86bad666a2fe65703202f"
+    assert profile_id("x 'Profileid: 63e86bad666a2fe65703202f, Status: Busy") == "63e86bad666a2fe65703202f"
+    assert key_name("SysReq") == "PrtScn"
+    assert key_name("Alpha5") == "5"
+    assert key_name("Keypad7") == "Num 7"
+    let ts = line_ts("2026-12-27 17:48:38.729|1.4.0.0|Info|application|x", 0) ?? 0
+    assert ts == 1798393718729
+    let q = quest_of("  \"templateId\": \"5936d90786f7742b1420ba5b successMessageText\",") ?? ("", "")
+    assert q.0 == "5936d90786f7742b1420ba5b"
+    assert q.1 == "completed"
+}
+
+test "raid flow from application lines" {
+    let w = Watch {}
+    let l = tnl.live.Live {}
+    let look = Lookup {}
+    look.by_scene.insert("maps/woods_preset.bundle", "woods")
+    look.by_name_id.insert("woods", "woods")
+    look.raid_minutes.insert("woods", 40)
+    app_line(mut w, mut l, look, "2026-12-27 17:48:38.729|1|Info|application|scene preset path:maps/woods_preset.bundle rcid:woods", false, 1)
+    assert l.map == "woods"
+    assert l.raid.status == "loading"
+    app_line(mut w, mut l, look, "x|application|TRACE-NetworkGameCreate profileStatus: 'Profileid: 63e86bad666a2fe65703202f, Status: Busy, Location: Woods, Sid: x", false, 2)
+    assert l.raid.status == "matching"
+    app_line(mut w, mut l, look, "x|application|PlayerSpawnEvent:75.98", false, 3)
+    assert l.raid.status == "starting"
+    app_line(mut w, mut l, look, "x|application|GameStarted", false, 5000)
+    assert l.raid.status == "started"
+    assert l.raid.started_at == 5000
+    assert l.raid.duration_min == 40
+    app_line(mut w, mut l, look, "x|application|UserMatchOver", false, 6000)
+    assert l.raid.status == "ended"
+}

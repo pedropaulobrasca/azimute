@@ -1,0 +1,130 @@
+namespace tnl.items
+
+// Items (json.tarkov.dev items.json), slimmed like the web version's /api/data/items.
+
+pub struct Ammo { caliber: str, pen: f64, dmg: f64, armor: f64, frag: f64, projectiles: u64 }
+
+pub struct Med { kind: str, cures: Vec<str>, hp: f64, uses: u64, time: f64, pain: f64 }
+
+pub struct Buy { trader: str, level: u64, price: f64, task: str }
+
+pub struct Item {
+    id: str = ""
+    name: str = ""
+    short: str = ""
+    en: str = "" // English name and short name when another language is chosen (search)
+    normalized: str = ""
+    icon: str = ""
+    types: Vec<str> = []
+    avg24h: f64 = 0.0
+    last_low: f64 = 0.0
+    low24h: f64 = 0.0
+    change48h: f64 = 0.0
+    base_price: f64 = 0.0
+    w: u64 = 1
+    h: u64 = 1
+    stack: u64 = 1
+    flea_level: u64 = 0
+    trader: str = "" // best trader offer
+    trader_price: f64 = 0.0
+    buy: Vec<Buy> = []
+    ammo: Option<Ammo> = .None
+    med: Option<Med> = .None
+    gun: str = ""
+}
+
+pub fn caliber(raw: str) -> str {
+    let c = if raw.starts_with("Caliber") { raw[7..raw.len()].clone() } else { raw.clone() }
+    match c {
+        "556x45NATO" => "5.56x45", "545x39" => "5.45x39", "762x39" => "7.62x39", "762x51" => "7.62x51",
+        "762x54R" => "7.62x54R", "9x19PARA" => "9x19", "9x18PM" => "9x18", "762x25TT" => "7.62x25",
+        "46x30" => "4.6x30", "57x28" => "5.7x28", "1143x23ACP" => ".45 ACP", "127x55" => "12.7x55",
+        "366TKM" => ".366 TKM", "12g" => "12ga", "20g" => "20ga", "23x75" => "23x75", "762x35" => ".300 BLK",
+        "86x70" => ".338 LM", "9x33R" => ".357", "68x51" => "6.8x51", "127x33" => ".50 AE", "127x99" => ".50 BMG",
+        "93x64" => "9.3x64", "58x42" => "5.8x42", "9x39" => "9x39", "9x21" => "9x21",
+        _ => c,
+    }
+}
+
+priv fn med_kind(t: str) -> str {
+    match t {
+        "ItemPropertiesMedKit" => "kit",
+        "ItemPropertiesMedicalItem" => "item",
+        "ItemPropertiesPainkiller" => "pain",
+        "ItemPropertiesSurgicalKit" => "surgery",
+        "ItemPropertiesStim" => "stim",
+        _ => "",
+    }
+}
+
+// trader_names: trader id -> name. en: English dictionary (for the `en` search names) when d is another language.
+pub fn parse(text: [u8], d: Map<str, str>, en: Map<str, str>, other_lang: bool, trader_names: Map<str, str>) -> Map<str, Item> {
+    let out: Map<str, Item> = Map.new()
+    let doc = std.json.Doc.parse_bytes(text) catch { _ => return out }
+    let .Some(data) = doc.root().get("data") else { return out }
+    let .Some(items) = data.get("items") else { return out }
+    tnl.j.each_value(items) { it =>
+        let id = tnl.j.s(it, "id")
+        let rn = tnl.j.s(it, "name")
+        let rs = tnl.j.s(it, "shortName")
+        let item = Item {
+            id: id.clone()
+            name: tnl.j.tr(d, rn)
+            short: tnl.j.tr(d, rs)
+            en: if other_lang { "${tnl.j.tr(en, rn)} ${tnl.j.tr(en, rs)}" } else { "" }
+            normalized: tnl.j.s(it, "normalizedName")
+            icon: tnl.j.s(it, "iconLink")
+            types: tnl.j.strs(it, "types")
+            avg24h: tnl.j.f(it, "avg24hPrice", 0.0)
+            last_low: tnl.j.f(it, "lastLowPrice", 0.0)
+            low24h: tnl.j.f(it, "low24hPrice", 0.0)
+            change48h: tnl.j.f(it, "changeLast48hPercent", 0.0)
+            base_price: tnl.j.f(it, "basePrice", 0.0)
+            w: tnl.j.u(it, "width", 1)
+            h: tnl.j.u(it, "height", 1)
+            stack: tnl.j.u(it, "stackMaxSize", 1)
+            flea_level: tnl.j.u(it, "minLevelForFlea", 0)
+        }
+        // best trader offer in roubles
+        tnl.j.each(it, "sellToTrader") { o =>
+            let p = tnl.j.f(o, "priceRUB", 0.0)
+            if item.trader == "" || p > item.trader_price {
+                let t = tnl.j.s(o, "trader")
+                item.trader = trader_names.lookup(t) ?? t
+                item.trader_price = p
+            }
+        }
+        tnl.j.each(it, "buyFromTrader") { o =>
+            let t = tnl.j.s(o, "trader")
+            let p = tnl.j.f(o, "priceRUB", 0.0)
+            if !trader_names.contains(t) || p <= 0.0 { return }
+            item.buy.push(Buy { trader: t, level: tnl.j.u(o, "minTraderLevel", 1), price: p, task: tnl.j.s(o, "taskUnlock") })
+        }
+        if it.get("properties") is .Some(pr) {
+            if pr.is_object() {
+                let pt = tnl.j.s(pr, "propertiesType")
+                let at = tnl.j.s(pr, "ammoType")
+                if pt == "ItemPropertiesAmmo" && (at == "bullet" || at == "buckshot") {
+                    item.ammo = .Some(Ammo {
+                        caliber: caliber(tnl.j.s(pr, "caliber"))
+                        pen: tnl.j.f(pr, "penetrationPower", 0.0)
+                        dmg: tnl.j.f(pr, "damage", 0.0)
+                        armor: tnl.j.f(pr, "armorDamage", 0.0)
+                        frag: tnl.j.f(pr, "fragmentationChance", 0.0)
+                        projectiles: tnl.j.u(pr, "projectileCount", 1)
+                    })
+                }
+                let mk = med_kind(pt)
+                if mk != "" && item.types.contains("meds") {
+                    item.med = .Some(Med { kind: mk, cures: tnl.j.strs(pr, "cures"), hp: tnl.j.f(pr, "hitpoints", 0.0), uses: tnl.j.u(pr, "uses", 1), time: tnl.j.f(pr, "useTime", 0.0), pain: tnl.j.f(pr, "painkillerDuration", 0.0) })
+                }
+                if pt == "ItemPropertiesWeapon" && item.types.contains("gun") && !item.types.contains("preset") {
+                    let c = tnl.j.s(pr, "caliber")
+                    if c != "" { item.gun = caliber(c) }
+                }
+            }
+        }
+        out.insert(id, item)
+    }
+    out
+}

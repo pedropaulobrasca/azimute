@@ -1,0 +1,68 @@
+namespace tnl.sound
+
+// The three alert tones of the web version, written once as WAV files and played by Windows.
+
+shareable extern service Winmm { fn play(name: std.ffi.CStr, module: u64, flags: u32) -> i32 = "PlaySoundA" }
+
+const RATE: u64 = 22050
+const FROM_FILE: u32 = 0x20002u32 // SND_FILENAME | SND_NODEFAULT, played to the end (on a worker)
+
+// (frequency Hz, seconds)
+priv fn notes(name: str) -> Vec<(f64, f64)> {
+    match name {
+        "raid" => [(660.0, 0.14), (660.0, 0.14), (990.0, 0.3)],
+        "five" => [(880.0, 0.2), (660.0, 0.2), (440.0, 0.38)],
+        _ => [(988.0, 0.1), (1319.0, 0.22)],
+    }
+}
+
+priv fn put(mut out: Vec<u8>, n: u64, bytes: u64) {
+    for i in 0..bytes { out.push(((n >> (i * 8)) & 0xff).to_u8()) }
+}
+
+// 16-bit mono WAV: each note fades in and out so it does not click.
+pub fn wav(list: Vec<(f64, f64)>) -> Vec<u8> {
+    let pcm: Vec<u8> = []
+    for (hz, sec) in list {
+        let n = (sec * RATE.to_f64()).to_u64()
+        for i in 0..n {
+            let t = i.to_f64() / RATE.to_f64()
+            let up = std.num.min(1.0, t / 0.015)
+            let env = up * std.f64.exp(-6.0 * t / sec)
+            let v = std.f64.sin(2.0 * std.f64.PI * hz * t) * env * 0.3 * 32767.0
+            put(mut pcm, (std.f64.round(v).to_i64() + 65536).to_u64() & 0xffff, 2)
+        }
+        for _ in 0..(RATE * 7 / 100) { put(mut pcm, 0, 2) }
+    }
+    let out: Vec<u8> = std.bytes.of_str("RIFF").clone()
+    put(mut out, 36 + pcm.len(), 4)
+    for b in std.bytes.of_str("WAVEfmt ") { out.push(b) }
+    put(mut out, 16, 4)
+    put(mut out, 1, 2)
+    put(mut out, 1, 2)
+    put(mut out, RATE, 4)
+    put(mut out, RATE * 2, 4)
+    put(mut out, 2, 2)
+    put(mut out, 16, 2)
+    for b in std.bytes.of_str("data") { out.push(b) }
+    put(mut out, pcm.len(), 4)
+    for b in pcm { out.push(b) }
+    out
+}
+
+pub fn play(name: str) needs { Winmm, std.sys.Fs } {
+    let path = if name == "raid" { "cache/sounds/raid.wav" } else if name == "five" { "cache/sounds/five.wav" } else { "cache/sounds/flea.wav" }
+    if !(std.sys.Fs.exists(path) ?? false) {
+        std.sys.Fs.make_dir_all("cache/sounds") catch { _ => {} }
+        std.sys.Fs.write(path, wav(notes(name))) catch { _ => return }
+    }
+    let c = if name == "raid" { c"cache/sounds/raid.wav" } else if name == "five" { c"cache/sounds/five.wav" } else { c"cache/sounds/flea.wav" }
+    let _ = Winmm.play(c, 0, FROM_FILE)
+}
+
+test "wav header and length" {
+    let w = wav([(1000.0, 0.1)])
+    assert w.len() == 44 + 2 * (2205 + 1543)
+    assert w[0] == 'R' && w[8] == 'W'
+    assert w[24] == 0x22u8 && w[25] == 0x56u8 // 22050
+}

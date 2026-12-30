@@ -1,0 +1,107 @@
+namespace tnl.find
+
+// The search box: extracts, keys, containers, bosses, spawns, weapons, switches and quest objectives of the
+// shown map.
+
+const MAX: u64 = 40
+const SAME: u64 = 3 // rows with the same text, so 40 jackets do not fill the list
+
+pub struct Hit { layer: u64, icon: str, label: str, sub: str, p: tnl.maps.P3, kind: str = "", mark: Option<tnl.qmap.Mark> = .None }
+
+priv fn entries(a: tnl.app.App) -> Vec<Hit> {
+    let out: Vec<Hit> = []
+    for e in a.data.extracts {
+        if e.faction != "shared" && e.faction != a.faction { continue }
+        out.push(Hit { layer: tnl.app.L_EXTRACTS, icon: "extract", label: e.name.clone(), sub: match e.faction { "pmc" => "PMC extract", "scav" => "Scav extract", _ => "Shared extract" }, p: e.pos })
+    }
+    for t in a.data.transits { out.push(Hit { layer: tnl.app.L_TRANSITS, icon: "transit", label: t.name.clone(), sub: "Transit", p: t.pos }) }
+    for l in a.data.locks {
+        let name = if a.game.items.get_view_str(l.key) is .Some(it) { it.name.clone() } else { "Unknown key" }
+        out.push(Hit { layer: tnl.app.L_LOCKS, icon: "key", label: name, sub: "Lock · ${tnl.maps.title_case(l.kind)}", p: l.pos })
+    }
+    for c in a.data.containers { out.push(Hit { layer: tnl.app.L_CONTAINERS, icon: "container", label: c.name.clone(), sub: "Container", p: c.pos, kind: c.kind.clone() }) }
+    for s in a.data.spawns { out.push(Hit { layer: tnl.app.L_SPAWNS, icon: "spawn", label: "${tnl.app.spawn_side(s)} spawn", sub: "Player spawn", p: s.pos }) }
+    for b in a.data.bosses { out.push(Hit { layer: tnl.app.L_BOSSES, icon: "boss", label: b.name.clone(), sub: "Boss spawn · ${b.loc}", p: b.pos }) }
+    for w in a.data.weapons { out.push(Hit { layer: tnl.app.L_WEAPONS, icon: "weapon", label: w.name.clone(), sub: "Stationary weapon", p: w.pos }) }
+    for s in a.data.switches { out.push(Hit { layer: tnl.app.L_SWITCHES, icon: "switch", label: s.name.clone(), sub: "Switch", p: s.pos }) }
+    for ti in a.q_tasks {
+        let t = a.game.tasks.tasks[ti]
+        for oi in 0..t.objectives.len() {
+            let o = t.objectives[oi]
+            for l in tnl.quests.locations(o, a.q_ids) {
+                out.push(Hit { layer: tnl.app.L_QUESTS, icon: "quest", label: t.name.clone(), sub: if o.description == "" { "Objective" } else { o.description.clone() }, p: l.p, mark: .Some(tnl.qmap.Mark { task: ti, obj: oi, p: l.p, zone: l.zone }) })
+            }
+        }
+    }
+    out
+}
+
+// 0 starts with the text, 2 has it, 4 has all the words; containers after the rest. .None = no match.
+pub fn score(label: str, sub: str, q: str, container: bool) -> Option<u64> {
+    let l = label.lower()
+    let hay = "$l ${sub.lower()}"
+    let words = q.clone()
+    for w in words.split(" ") { if w != "" && !hay.contains(w) { return .None } }
+    let s: u64 = if l.starts_with(q) { 0 } else if l.contains(q) { 2 } else { 4 }
+    .Some(s + if container { 1 } else { 0 })
+}
+
+pub fn run(mut a: tnl.app.App) {
+    a.hits = []
+    a.hit = 0
+    let q = a.find.trim().lower()
+    a.find_open = q != ""
+    if q == "" { return }
+    let all = entries(a)
+    let order: Vec<(u64, str, u64)> = []
+    for i in 0..all.len() {
+        if score(all[i].label, all[i].sub, q, all[i].kind != "") is .Some(s) { order.push((s, all[i].label.clone(), i)) }
+    }
+    order.sort_by { x, y => if x.0 != y.0 { x.0.cmp(y.0) } else if x.1 != y.1 { x.1.cmp(y.1) } else { x.2.cmp(y.2) } }
+    let seen: Map<str, u64> = Map.new()
+    for (_, _, i) in order {
+        let k = "${all[i].layer}|${all[i].label}|${all[i].sub}"
+        let n = (seen.lookup(k) ?? 0) + 1
+        seen.insert(k, n)
+        if n > SAME { continue }
+        a.hits.push(all[i].clone())
+        if a.hits.len() >= MAX { break }
+    }
+}
+
+pub fn step(mut a: tnl.app.App, down: bool) {
+    let n = a.hits.len()
+    if n == 0 { return }
+    a.hit = if down { (a.hit + 1) % n } else { (a.hit + n - 1) % n }
+}
+
+pub fn pick(mut a: tnl.app.App, i: u64) {
+    if i >= a.hits.len() { return }
+    let h = a.hits[i].clone()
+    a.find_open = false
+    a.focus = "none"
+    a.follow = false
+    a.layers[h.layer] = true
+    if h.kind != "" { let _ = a.hidden.remove(h.kind) }
+    tnl.loot.changed(mut a)
+    if h.mark is .Some(m) {
+        let id = a.game.tasks.tasks[m.task].id.clone()
+        if !a.q.active.contains(id) { tnl.qmap.toggle(mut a, m.task) }
+    }
+    let (wx, wy) = tnl.app.wpx(a, h.p.x, h.p.z)
+    a.cam.z = std.num.max(a.cam.z, std.num.min(a.cam.max_z, a.meta.max_zoom - 2.0))
+    tnl.cam.center_on(mut a.cam, wx, wy)
+    let f = tnl.meta.floor_of(a.meta, h.p.x, h.p.y, h.p.z)
+    if f != a.floor { a.floor_auto = false; tnl.app.set_floor(mut a, f) }
+    if h.mark is .Some(m) { a.popup = .Some(tnl.qmap.popup(a, m)); return }
+    let (sx, sy) = tnl.app.spx(a, h.p.x, h.p.z)
+    a.popup = tnl.app.pick_in(a, h.layer, sx, sy)
+}
+
+test "search order" {
+    assert score("Dorms Marked Key", "Lock · Door", "dorms", false) == .Some(0u64)
+    assert score("Old Dorms", "Lock", "dorms", false) == .Some(2u64)
+    assert score("Dorms Marked Key", "Lock", "marked dorms", false) == .Some(4u64)
+    assert score("Jacket", "Container", "jack", true) == .Some(1u64)
+    assert score("Jacket", "Container", "safe", true).is_none()
+}

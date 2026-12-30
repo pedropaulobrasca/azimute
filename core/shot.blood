@@ -1,0 +1,76 @@
+namespace tnl.shot
+
+// Position and facing from a Tarkov screenshot file name. Only the name is read, never the image.
+// Example: 2026-12-07[11-38]_-140.40, 28.62, 171.85_-0.05445, 0.34164, -0.02106, -0.93802_9.49 (0).png
+// that is date[time]_x, y, z_qx, qy, qz, qw_... where y is height and q the camera rotation.
+
+@derive(Copy)
+pub struct Shot { x: f64, y: f64, z: f64, yaw: f64 }
+
+priv fn digit(c: u8) -> bool { c >= '0' && c <= '9' }
+
+// True for the game's own screenshot names: "YYYY-MM-DD[HH-MM]...png|jpg|jpeg".
+pub fn is_game_shot(name: str) -> bool {
+    let lower = name.lower()
+    if !(lower.ends_with(".png") || lower.ends_with(".jpg") || lower.ends_with(".jpeg")) { return false }
+    if name.len() < 17 { return false }
+    for i in 0..17u64 {
+        let c = name.byte(i)
+        let ok = match i {
+            4 => c == '-',
+            7 => c == '-',
+            10 => c == '[',
+            13 => c == '-',
+            16 => c == ']',
+            _ => digit(c),
+        }
+        if !ok { return false }
+    }
+    true
+}
+
+// "a, b, c" -> the numbers, or empty when one does not parse.
+priv fn nums(s: str) -> Vec<f64> {
+    let out: Vec<f64> = []
+    for part in s.split(",") {
+        let t = part.trim()
+        let v = std.num.parse_f64(t) catch { _ => return [] }
+        out.push(v)
+    }
+    out
+}
+
+pub fn parse(name: str) -> Option<Shot> {
+    if !is_game_shot(name) { return .None }
+    let rest = name[17..name.len()].clone()
+    let parts = rest.split("_")
+    // parts: "", "x, y, z", "qx, qy, qz, qw", "fov (n).png"
+    if parts.len() < 3 { return .None }
+    let p = nums(parts[1])
+    let q = nums(parts[2])
+    if p.len() != 3 || q.len() != 4 { return .None }
+    let rx = q[0]
+    let ry = q[1]
+    let rz = q[2]
+    let rw = q[3]
+    // Heading in degrees, 0 = +z: Unity's forward vector (0, 0, 1) rotated by the quaternion, flattened.
+    let fx = 2.0 * (rx * rz + rw * ry)
+    let fz = 1.0 - 2.0 * (rx * rx + ry * ry)
+    let yaw = std.f64.atan2(fx, fz) * 180.0 / std.f64.PI
+    .Some(Shot { x: p[0], y: p[1], z: p[2], yaw: std.f64.round(yaw * 100.0) / 100.0 })
+}
+
+test "parses a game screenshot name" {
+    let s = parse("2026-12-07[11-38]_-140.40, 28.62, 171.85_-0.05445, 0.34164, -0.02106, -0.93802_9.49 (0).png")
+    assert s.is_some()
+    let v = s ?? Shot { x: 0.0, y: 0.0, z: 0.0, yaw: 0.0 }
+    assert v.x == -140.40
+    assert v.y == 28.62
+    assert v.z == 171.85
+    // matches the JavaScript version of this formula
+    assert std.f64.abs(v.yaw - -40.02) < 0.01
+    assert parse("holiday.png").is_none()
+    assert parse("2026-12-07[11-38]_1.0, 2.0_x.png").is_none()
+    let tiny = parse("2026-12-07[11-38]_1.5, 2, -3_3.5E-05, 0.7, 0, 0.7_9 (0).jpg")
+    assert tiny.is_some()
+}
