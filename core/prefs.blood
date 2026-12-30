@@ -17,6 +17,8 @@ pub struct Prefs {
     types_open: bool = false
     auto_sync: bool = true
     sounds: bool = false
+    loose_min: u64 = 0
+    loose_item: str = ""
 }
 
 pub fn load() -> Prefs needs { std.sys.Fs } {

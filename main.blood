@@ -1,10 +1,11 @@
 namespace tnl
 
-// Tarkov Navigator, native Windows build: one window, everything in Blood.
+// Azimute, native Windows build: one window, everything in Blood.
 // Reads only what the game writes itself (screenshot file names, log files); never touches the game.
 
 const WIN_W: f32 = 1440.0
 const WIN_H: f32 = 880.0
+const COMPACT: u32 = 420u32
 const SETTLE_NS: u64 = 120000000 // re-render the map this long after the view stops moving
 const TILES_NS: u64 = 150000000 // at most one new picture per 150 ms while tiles arrive
 const BASE_PX: f64 = 2048.0
@@ -76,7 +77,7 @@ priv fn render_maps(mut s: tnl.app.App, now_ns: u64, last: tnl.cam.Cam) {
     s.view_ready = true
 }
 
-fn run(move app: tnl.app.App, jobs: std.sync.Channel<tnl.work.Job>, answers: std.sync.Channel<tnl.work.Done>) -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Clock, std.sys.Env } {
+fn run(move app: tnl.app.App, squad: view std.sync.Shared<std.sync.Mutex<tnl.squad.Hub>>, jobs: std.sync.Channel<tnl.work.Job>, answers: std.sync.Channel<tnl.work.Done>) -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Clock, std.sys.Env } {
     let r = ui.app.Runner.open<ui.app.Main, tnl.app.Msg>()
     defer r.close()
     r.set_idle_wait_ms(100)
@@ -86,6 +87,7 @@ fn run(move app: tnl.app.App, jobs: std.sync.Channel<tnl.work.Job>, answers: std
     let last_tick = 0u64
     let last_cam = tnl.cam.Cam {}
     let icons_done = false
+    let small = false // the window has the compact size
     let ids = tnl.draw.Ids {}
     let arrow_deg = 0.0 // what the uploaded arrow points at
     defer { if !clean { r.abort_turn() } }
@@ -98,6 +100,7 @@ fn run(move app: tnl.app.App, jobs: std.sync.Channel<tnl.work.Job>, answers: std
         if now_ns - last_tick >= 1000000000u64 {
             last_tick = now_ns
             tnl.app.tick(mut s, true)
+            let _ = tnl.mates.exchange(mut s, squad)
             if s.live.dirty { tnl.host.save_state(s.live); s.live.dirty = false }
             r.invalidate(ui.app.MAIN)
         } else {
@@ -111,6 +114,7 @@ fn run(move app: tnl.app.App, jobs: std.sync.Channel<tnl.work.Job>, answers: std
                 .Err(_) => break,
             }
         }
+        tnl.mates.arrows(mut s)
         render_maps(mut s, now_ns, last_cam)
         tnl.loot.render(mut s, now_ns, same_cam(last_cam, s.cam))
         tnl.qmap.load_shown(mut s)
@@ -150,8 +154,23 @@ fn run(move app: tnl.app.App, jobs: std.sync.Channel<tnl.work.Job>, answers: std
             if done { icons_done = true }
             r.invalidate(ui.app.MAIN)
         }
+        // the compact window, and back
+        if opened && s.reshape {
+            s.reshape = false
+            let _ = r.with_window(ui.app.MAIN) { mut sh =>
+                let (w, h) = if s.compact { (COMPACT, COMPACT) } else { (s.full_w.to_u32(), s.full_h.to_u32()) }
+                if s.compact != small && w > 0 {
+                    sh.set_logical_size(w, h)
+                    // the shell reports only sizes the user drags to
+                    let _ = sh.post_event(ui.engine.EV_RESIZE, 0u32, (w * 16).to_i32(), (h * 16).to_i32())
+                }
+                let _ = sh.set_window_level(if s.compact && s.on_top { ui.WindowLevel.Floating } else { ui.WindowLevel.Normal })
+            }
+            small = s.compact
+            r.invalidate(ui.app.MAIN)
+        }
         r.sh.clear()
-        r.sh.window(ui.app.MAIN, "Tarkov Navigator", WIN_W, WIN_H)
+        r.sh.window(ui.app.MAIN, "Azimute", WIN_W, WIN_H)
         r.reconcile_windows()
         if !opened {
             if !r.is_open(ui.app.MAIN) { clean = true; return 2u8 }
@@ -178,6 +197,7 @@ fn run(move app: tnl.app.App, jobs: std.sync.Channel<tnl.work.Job>, answers: std
                         defer r.restore_slot(slot, move lw)
                         let dw = lw.session.scene.draft.width()
                         let dh = lw.session.scene.draft.height()
+                        if !s.compact && !s.reshape && dw > COMPACT.to_f32() + 1.0 { s.full_w = dw; s.full_h = dh }
                         let (mw, mh) = tnl.draw.map_size(s, dw, dh)
                         tnl.cam.resize(mut s.cam, mw.to_f64(), mh.to_f64())
                         tnl.draw.draw(s, mut lw.session.scene.draft, mut ids)
@@ -216,12 +236,19 @@ pub fn main() -> u8 {
         tnl.app.init(mut app)
         let jobs: std.sync.Channel<tnl.work.Job> = std.sync.Channel.new(0)
         let answers: std.sync.Channel<tnl.work.Done> = std.sync.Channel.new(0)
+        let squad: std.sync.Shared<std.sync.Mutex<tnl.squad.Hub>> = std.sync.Shared.new_mutex(tnl.squad.Hub {})
         scope {
+            let s1 = fork {
+                // friends are at plain http addresses of the local network or a VPN
+                provide { http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } { tnl.squad.join(squad) }
+            }
+            let s2 = fork { tnl.squad.serve(squad) }
             let w1 = fork { tnl.work.run(jobs, answers) }
             let w2 = fork { tnl.work.run(jobs, answers) }
             let w3 = fork { tnl.work.run(jobs, answers) }
             let w4 = fork { tnl.work.run(jobs, answers) }
-            provide { ui.WindowHost } { code = run(move app, jobs, answers) }
+            provide { ui.WindowHost } { code = run(move app, squad, jobs, answers) }
+            std.sync.Shared.with_mutex(squad) { mut h => h.quit = true }
             // everything is saved: do not wait for downloads still running
             std.sys.Process.exit(code)
             jobs.close()
@@ -229,7 +256,10 @@ pub fn main() -> u8 {
             w2.join_ok()
             w3.join_ok()
             w4.join_ok()
+            s1.join_ok()
+            s2.join_ok()
         }
+        std.sync.Shared.release_mutex(move squad)
         jobs.release()
         answers.release()
     }

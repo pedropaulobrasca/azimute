@@ -4,32 +4,31 @@ namespace tnl.find
 // shown map.
 
 const MAX: u64 = 40
-const SAME: u64 = 3 // rows with the same text, so 40 jackets do not fill the list
 
-pub struct Hit { layer: u64, icon: str, label: str, sub: str, p: tnl.maps.P3, kind: str = "", mark: Option<tnl.qmap.Mark> = .None }
+pub struct Hit { layer: u64, icon: str, label: str, sub: str, p: tnl.maps.P3, kind: str = "", mark: Option<tnl.qmap.Mark> = .None, n: u64 = 1 }
 
 priv fn entries(a: tnl.app.App) -> Vec<Hit> {
     let out: Vec<Hit> = []
     for e in a.data.extracts {
         if e.faction != "shared" && e.faction != a.faction { continue }
-        out.push(Hit { layer: tnl.app.L_EXTRACTS, icon: "extract", label: e.name.clone(), sub: match e.faction { "pmc" => "PMC extract", "scav" => "Scav extract", _ => "Shared extract" }, p: e.pos })
+        out.push(Hit { layer: tnl.app.L_EXTRACTS, icon: "extract", label: e.name.clone(), sub: match e.faction { "pmc" => tnl.tx.t(a, "PMC extract"), "scav" => tnl.tx.t(a, "Scav extract"), _ => tnl.tx.t(a, "Shared extract") }, p: e.pos })
     }
-    for t in a.data.transits { out.push(Hit { layer: tnl.app.L_TRANSITS, icon: "transit", label: t.name.clone(), sub: "Transit", p: t.pos }) }
+    for t in a.data.transits { out.push(Hit { layer: tnl.app.L_TRANSITS, icon: "transit", label: t.name.clone(), sub: tnl.tx.t(a, "Transit"), p: t.pos }) }
     for l in a.data.locks {
-        let name = if a.game.items.get_view_str(l.key) is .Some(it) { it.name.clone() } else { "Unknown key" }
-        out.push(Hit { layer: tnl.app.L_LOCKS, icon: "key", label: name, sub: "Lock · ${tnl.maps.title_case(l.kind)}", p: l.pos })
+        let name = if a.game.items.get_view_str(l.key) is .Some(it) { it.name.clone() } else { tnl.tx.t(a, "Unknown key") }
+        out.push(Hit { layer: tnl.app.L_LOCKS, icon: "key", label: name, sub: "${tnl.tx.t(a, "Lock")} · ${tnl.tx.t(a, tnl.maps.title_case(l.kind))}", p: l.pos })
     }
-    for c in a.data.containers { out.push(Hit { layer: tnl.app.L_CONTAINERS, icon: "container", label: c.name.clone(), sub: "Container", p: c.pos, kind: c.kind.clone() }) }
-    for s in a.data.spawns { out.push(Hit { layer: tnl.app.L_SPAWNS, icon: "spawn", label: "${tnl.app.spawn_side(s)} spawn", sub: "Player spawn", p: s.pos }) }
-    for b in a.data.bosses { out.push(Hit { layer: tnl.app.L_BOSSES, icon: "boss", label: b.name.clone(), sub: "Boss spawn · ${b.loc}", p: b.pos }) }
-    for w in a.data.weapons { out.push(Hit { layer: tnl.app.L_WEAPONS, icon: "weapon", label: w.name.clone(), sub: "Stationary weapon", p: w.pos }) }
-    for s in a.data.switches { out.push(Hit { layer: tnl.app.L_SWITCHES, icon: "switch", label: s.name.clone(), sub: "Switch", p: s.pos }) }
+    for c in a.data.containers { out.push(Hit { layer: tnl.app.L_CONTAINERS, icon: "container", label: c.name.clone(), sub: tnl.tx.t(a, "Container"), p: c.pos, kind: c.kind.clone() }) }
+    for s in a.data.spawns { out.push(Hit { layer: tnl.app.L_SPAWNS, icon: "spawn", label: "${tnl.app.spawn_side(s)} spawn", sub: tnl.tx.t(a, "Player spawn"), p: s.pos }) }
+    for b in a.data.bosses { out.push(Hit { layer: tnl.app.L_BOSSES, icon: "boss", label: b.name.clone(), sub: "${tnl.tx.t(a, "Boss spawn")} · ${b.loc}", p: b.pos }) }
+    for w in a.data.weapons { out.push(Hit { layer: tnl.app.L_WEAPONS, icon: "weapon", label: w.name.clone(), sub: tnl.tx.t(a, "Stationary weapon"), p: w.pos }) }
+    for s in a.data.switches { out.push(Hit { layer: tnl.app.L_SWITCHES, icon: "switch", label: s.name.clone(), sub: tnl.tx.t(a, "Switch"), p: s.pos }) }
     for ti in a.q_tasks {
         let t = a.game.tasks.tasks[ti]
         for oi in 0..t.objectives.len() {
             let o = t.objectives[oi]
             for l in tnl.quests.locations(o, a.q_ids) {
-                out.push(Hit { layer: tnl.app.L_QUESTS, icon: "quest", label: t.name.clone(), sub: if o.description == "" { "Objective" } else { o.description.clone() }, p: l.p, mark: .Some(tnl.qmap.Mark { task: ti, obj: oi, p: l.p, zone: l.zone }) })
+                out.push(Hit { layer: tnl.app.L_QUESTS, icon: "quest", label: t.name.clone(), sub: if o.description == "" { tnl.tx.t(a, "Objective") } else { o.description.clone() }, p: l.p, mark: .Some(tnl.qmap.Mark { task: ti, obj: oi, p: l.p, zone: l.zone }) })
             }
         }
     }
@@ -58,15 +57,25 @@ pub fn run(mut a: tnl.app.App) {
         if score(all[i].label, all[i].sub, q, all[i].kind != "") is .Some(s) { order.push((s, all[i].label.clone(), i)) }
     }
     order.sort_by { x, y => if x.0 != y.0 { x.0.cmp(y.0) } else if x.1 != y.1 { x.1.cmp(y.1) } else { x.2.cmp(y.2) } }
+    // one row for equal results: the nearest to the player, else to the middle of the view
     let seen: Map<str, u64> = Map.new()
     for (_, _, i) in order {
         let k = "${all[i].layer}|${all[i].label}|${all[i].sub}"
-        let n = (seen.lookup(k) ?? 0) + 1
-        seen.insert(k, n)
-        if n > SAME { continue }
-        a.hits.push(all[i].clone())
-        if a.hits.len() >= MAX { break }
+        if seen.lookup(k) is .Some(at) {
+            let n = a.hits[at].n + 1
+            if away(a, all[i].p) < away(a, a.hits[at].p) { a.hits[at] = all[i].clone() }
+            a.hits[at].n = n
+        } else if a.hits.len() < MAX {
+            seen.insert(k, a.hits.len())
+            a.hits.push(all[i].clone())
+        }
     }
+}
+
+priv fn away(a: tnl.app.App, p: tnl.maps.P3) -> f64 {
+    if tnl.app.on_this_map(a) { if a.live.player is .Some(me) { return std.f64.hypot(p.x - me.x, p.z - me.z) } }
+    let (x, y) = tnl.app.wpx(a, p.x, p.z)
+    std.f64.hypot(x - a.cam.cx, y - a.cam.cy)
 }
 
 pub fn step(mut a: tnl.app.App, down: bool) {

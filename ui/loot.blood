@@ -6,6 +6,34 @@ namespace tnl.loot
 pub const MARGIN: f64 = 96.0 // the image is this much larger than the view on every side
 const SETTLE_NS: u64 = 120000000
 
+pub const STEPS: [u64; 5] = [0, 50000, 100000, 300000, 1000000]
+
+// What an item brings: flea average, else its last low, else the best trader.
+pub fn worth(it: tnl.items.Item) -> f64 { if it.avg24h > 0.0 { it.avg24h } else if it.last_low > 0.0 { it.last_low } else { it.trader_price } }
+
+// Is this the item of a lower case search text?
+pub fn named(it: tnl.items.Item, q: str) -> bool { it.name.lower().contains(q) || it.short.lower().contains(q) || it.en.lower().contains(q) }
+
+// The loose loot that can hold something at or over the minimum price and the item asked for.
+pub fn refilter(mut a: tnl.app.App) {
+    let q = a.loose_item.trim().lower()
+    let min = a.loose_min.to_f64()
+    let ok: Map<str, bool> = Map.new() // by item: each is on many spots
+    let out: Vec<u64> = []
+    for i in 0..a.data.loose.len() {
+        if q == "" && a.loose_min == 0 { out.push(i); continue }
+        for id in a.data.loose[i].items {
+            if !ok.contains(id) {
+                let pass = if a.game.items.get_view_str(id) is .Some(it) { worth(it) >= min && (q == "" || named(it, q)) } else { false }
+                ok.insert(id.clone(), pass)
+            }
+            if ok.lookup(id) == .Some(true) { out.push(i); break }
+        }
+    }
+    a.loose_on = out
+    a.loot_dirty = true
+}
+
 // A container type of the shown map.
 pub struct Kind { kind: str, name: str, n: u64 }
 
@@ -52,7 +80,7 @@ pub fn rebuild(mut a: tnl.app.App) {
         a.jobs.push(tnl.work.Job.Icon { name: n.clone() })
     }
     a.kinds = kinds
-    a.loot_dirty = true
+    refilter(mut a)
 }
 
 pub fn toggle(mut a: tnl.app.App, i: u64) {
@@ -129,10 +157,25 @@ pub fn render(mut a: tnl.app.App, now_ns: u64, still: bool) {
     let h = (a.cam.vh + 2.0 * MARGIN).to_u64()
     let px = Vec.filled(w * h * 4, 0u8)
     if boxes { for c in a.data.containers { if shown(a, c.kind) { stamp(a, mut px, w, h, icon_name(c.kind), "dot", c.pos) } } }
-    if loose { for l in a.data.loose { stamp(a, mut px, w, h, "loose_loot", "dot-loose", l.pos) } }
+    if loose { for i in a.loose_on { stamp(a, mut px, w, h, "loose_loot", "dot-loose", a.data.loose[i].pos) } }
     a.uploads.push(tnl.app.Upload { slot: "loot", px, w, h })
     a.loot_cam = a.cam.clone()
     a.loot_ready = true
+}
+
+test "loose loot filter" {
+    let a = tnl.app.App {}
+    a.game.items.insert("a", tnl.items.Item { id: "a", name: "LEDX", avg24h: 900000.0 })
+    a.game.items.insert("b", tnl.items.Item { id: "b", name: "Bolts", trader_price: 9000.0 })
+    a.data.loose = [tnl.maps.Loose { items: ["b"], pos: tnl.maps.P3 {} }, tnl.maps.Loose { items: ["b", "a"], pos: tnl.maps.P3 {} }]
+    refilter(mut a)
+    assert a.loose_on.len() == 2
+    a.loose_min = 50000
+    refilter(mut a)
+    assert a.loose_on.len() == 1 && a.loose_on[0] == 1
+    a.loose_item = "bolt"
+    refilter(mut a)
+    assert a.loose_on.is_empty()
 }
 
 test "container icons" {

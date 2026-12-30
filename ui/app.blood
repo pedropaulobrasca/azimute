@@ -52,6 +52,20 @@ pub fn layer_color(i: u64) -> str {
 
 pub fn layer_default(i: u64) -> bool { !(i == L_SPAWNS || i == L_ARTILLERY || (i >= L_LOCKS && i <= L_SWITCHES)) }
 
+// Layer sets of the panel's buttons.
+pub fn preset(i: u64) -> Vec<bool> {
+    let out: Vec<bool> = []
+    for l in 0..LAYERS {
+        out.push(match i {
+            0 => l == L_EXTRACTS || l == L_TRANSITS || l == L_HAZARDS || l == L_LOCKS || l == L_CONTAINERS || l == L_LOOSE || l == L_EXLINE || l == L_LABELS,
+            1 => l == L_EXTRACTS || l == L_TRANSITS || l == L_HAZARDS || l == L_LOCKS || l == L_QUESTS || l == L_ROUTE || l == L_EXLINE || l == L_LABELS,
+            2 => l == L_EXTRACTS || l == L_TRANSITS || l == L_EXLINE || l == L_LABELS,
+            _ => layer_default(l),
+        })
+    }
+    out
+}
+
 pub fn faction_color(f: str) -> str { match f { "pmc" => "#73c24c", "scav" => "#e3c443", _ => "#4f9be0" } }
 
 @derive(Eq) pub enum Msg {
@@ -83,6 +97,14 @@ pub fn faction_color(f: str) -> str { match f { "pmc" => "#73c24c", "scav" => "#
     KindToggle { i: u64 } // container type filter
     KindsAll { on: bool }
     KindsOpen
+    Preset { i: u64 }
+    LooseMin { min: u64 }
+    LooseItem { s: str }
+    Compact
+    OnTop
+    RaidShow { started: u64 }
+    SetSquad { s: str }
+    SetShare
     Find { s: str }
     FindStep { down: bool }
     FindPick { i: u64 }
@@ -123,6 +145,7 @@ pub struct App {
     shots: tnl.host.Shots = tnl.host.Shots {}
     tz_ms: i64 = 0
     now: u64 = 0 // ms, updated by the loop
+    tr: Map<str, str> = Map.new() // interface texts in the chosen language
     // maps in the picker: (key, name), by name
     maps: Vec<(str, str)> = []
     key: str = ""
@@ -176,12 +199,33 @@ pub struct App {
     brief: bool = false
     panel: u64 = 1
     menu: u64 = 0
+    raids: Vec<tnl.history.Raid> = []
+    raid_now: Option<tnl.history.Raid> = .None
+    raid_shown: u64 = 0 // the past raid on the map (its start), 0 = none
+    // squad (see tnl.mates)
+    mates: Vec<tnl.state.Player> = []
+    mate_quests: Map<str, (Vec<str>, u64)> = Map.new()
+    mate_deg: Map<str, f64> = Map.new() // what the uploaded arrows point at
+    host_pins: Vec<tnl.state.Pin> = []
+    pin_out: Vec<tnl.squad.PinOp> = []
+    q_live: Vec<str> = [] // our started quests, shared with the squad
+    squad_online: bool = false
+    squad_serving: bool = false
+    squad_failed: bool = false
     drawer: bool = false // settings are open over the panel
+    compact: bool = false // small window: the map and the position only
+    on_top: bool = false // the compact window stays over other windows
+    reshape: bool = false // the window has to follow the two above
+    full_w: f32 = 0.0 // its size before
+    full_h: f32 = 0.0
     draft: tnl.config.Config = tnl.config.Config {} // settings being edited
     // loot
     hidden: Set<str> = Set.new() // container types switched off
     kinds: Vec<tnl.loot.Kind> = []
     kinds_open: bool = false
+    loose_min: u64 = 0 // roubles
+    loose_item: str = ""
+    loose_on: Vec<u64> = [] // the loose loot that passes the filter (indices)
     loot_px: Map<str, tnl.work.Pixels> = Map.new()
     loot_cam: tnl.cam.Cam = tnl.cam.Cam {}
     loot_ready: bool = false
@@ -215,7 +259,9 @@ pub struct App {
 
 pub fn init(mut a: App) needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Env } {
     a.cfg = tnl.host.load_config()
+    a.tr = tnl.tx.load(a.cfg.language)
     a.live = tnl.host.load_state()
+    a.raids = tnl.history.load()
     a.tz_ms = tnl.host.tz_offset_ms()
     a.now = tnl.host.now_ms()
     let pr = tnl.prefs.load()
@@ -223,9 +269,11 @@ pub fn init(mut a: App) needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.
     a.faction = if pr.faction == "scav" { "scav" } else { "pmc" }
     a.follow = pr.follow
     a.show_trail = pr.trail
-    a.panel = std.num.min(pr.panel, 2)
+    a.panel = std.num.min(pr.panel, 3)
     for k in pr.hidden_containers { let _ = a.hidden.insert(k.clone()) }
     a.kinds_open = pr.types_open
+    a.loose_min = pr.loose_min
+    a.loose_item = pr.loose_item.clone()
     a.auto_sync = pr.auto_sync
     a.sounds = pr.sounds
     a.q = pr.quests.clone()
@@ -267,7 +315,7 @@ priv fn load_again(mut a: App) {
 
 // Fresh game data arrived: names, markers and quests of the shown map from it. The view stays.
 priv fn new_game(mut a: App, move g: tnl.data.Game) {
-    if g.world.maps.is_empty() || g.tasks.tasks.is_empty() { show_toast(mut a, "Could not load the game data (no connection?)"); return }
+    if g.world.maps.is_empty() || g.tasks.tasks.is_empty() { show_toast(mut a, tnl.tx.t(a, "Could not load the game data (no connection?)")); return }
     a.game = g
     name_maps(mut a)
     a.data = tnl.maps.MapData {}
@@ -523,6 +571,7 @@ pub fn pct(f: f64) -> str { "${std.f64.round(f * 100.0).to_i64()}%" }
 
 // The marker nearest to a click (14 px), as a popup.
 pub fn pick(a: App, cx: f64, cy: f64) -> Option<Popup> {
+    if tnl.mates.pick(a, cx, cy) is .Some(p) { return .Some(p) }
     if tnl.pins.pick(a, cx, cy) is .Some(p) { return .Some(p) }
     pick_in(a, LAYERS, cx, cy)
 }
@@ -636,22 +685,25 @@ pub fn pick_in(a: App, only: u64, cx: f64, cy: f64) -> Option<Popup> {
         }
     }
     if on_layer(a, only, L_LOOSE) {
-        for l in a.data.loose {
+        for li in a.loose_on {
+            let l = a.data.loose[li]
             let (sx, sy) = spx(a, l.pos.x, l.pos.z)
             let d = dist2(sx, sy, cx, cy)
             if d < bd {
                 bd = d
-                let list: Vec<(str, f64)> = []
+                let list: Vec<(str, f64, bool)> = []
+                let q = a.loose_item.trim().lower()
                 for id in l.items {
-                    if a.game.items.lookup(id) is .Some(it) { list.push((it.name.clone(), if it.avg24h > 0.0 { it.avg24h } else { it.last_low })) } else { list.push((id.clone(), 0.0)) }
+                    if a.game.items.get_view_str(id) is .Some(it) { list.push((it.name.clone(), tnl.loot.worth(it), q != "" && tnl.loot.named(it, q))) } else { list.push((id.clone(), 0.0, false)) }
                 }
-                list.sort_by { x, y => y.1.cmp(x.1) }
+                // the item searched for first, then by price
+                list.sort_by { x, y => if x.2 != y.2 { y.2.cmp(x.2) } else { y.1.cmp(x.1) } }
                 let rows: Vec<Row> = []
                 let items: Vec<Row> = []
                 for i in 0..std.num.min(list.len(), 25u64) { items.push(Row { k: list[i].0.clone(), v: if list[i].1 > 0.0 { rub(list[i].1) } else { "" } }) }
-                if list.len() > 25 { items.push(Row { k: "+${list.len() - 25} more", v: "" }) }
+                if list.len() > 25 { items.push(Row { k: "+${list.len() - 25} ${tnl.tx.t(a, "more")}", v: "" }) }
                 rows.push(coord(l.pos))
-                best = .Some(Popup { title: "Loose loot (${list.len()})", icon: "loot", color: "#b7c4c9", wx: wpx(a, l.pos.x, l.pos.z).0, wy: wpx(a, l.pos.x, l.pos.z).1, rows, list: items, note: "Prices: avg 24h, else last low" })
+                best = .Some(Popup { title: "${tnl.tx.t(a, "Loose loot")} (${list.len()})", icon: "loot", color: "#b7c4c9", wx: wpx(a, l.pos.x, l.pos.z).0, wy: wpx(a, l.pos.x, l.pos.z).1, rows, list: items, note: "Prices: avg 24h, else last low, else trader" })
             }
         }
     }
@@ -769,6 +821,22 @@ pub fn on(mut a: App, move msg: Msg) needs { std.sys.Fs, std.sys.Env } {
         Msg.Open { url } => { a.jobs.push(tnl.work.Job.Browse { url }) }
         Msg.KindToggle { i } => tnl.loot.toggle(mut a, i),
         Msg.KindsAll { on } => tnl.loot.all(mut a, on),
+        Msg.Preset { i } => { a.layers = preset(i); a.prefs_dirty = true; a.loot_dirty = true; a.popup = .None }
+        Msg.LooseMin { min } => { a.loose_min = min; tnl.loot.refilter(mut a); a.prefs_dirty = true }
+        Msg.LooseItem { s } => { a.loose_item = s; tnl.loot.refilter(mut a); a.prefs_dirty = true }
+        Msg.Compact => {
+            a.compact = !a.compact
+            a.on_top = false
+            a.reshape = true
+            a.menu = 0
+            a.popup = .None
+            a.brief = false
+            if a.compact { a.follow = true; center_player(mut a) }
+        }
+        Msg.RaidShow { started } => tnl.raids.toggle(mut a, started),
+        Msg.SetSquad { s } => { a.draft.squad_host = s }
+        Msg.SetShare => { a.draft.squad_share = !a.draft.squad_share }
+        Msg.OnTop => { a.on_top = !a.on_top; a.reshape = true }
         Msg.KindsOpen => { a.kinds_open = !a.kinds_open; a.prefs_dirty = true }
         Msg.Find { s } => { a.find = s; tnl.find.run(mut a) }
         Msg.FindStep { down } => tnl.find.step(mut a, down),
@@ -790,13 +858,13 @@ pub fn on(mut a: App, move msg: Msg) needs { std.sys.Fs, std.sys.Env } {
             a.auto_sync = !a.auto_sync
             a.prefs_dirty = true
             if a.auto_sync { tnl.qmap.sync(mut a); tnl.qmap.refresh(mut a) }
-            show_toast(mut a, if a.auto_sync { "Quest auto-sync on" } else { "Quest auto-sync off" })
+            show_toast(mut a, if a.auto_sync { tnl.tx.t(a, "Quest auto-sync on") } else { tnl.tx.t(a, "Quest auto-sync off") })
         }
         Msg.Sounds => {
             a.sounds = !a.sounds
             a.prefs_dirty = true
             sound(mut a, "flea")
-            show_toast(mut a, if a.sounds { "Sounds on" } else { "Sounds off" })
+            show_toast(mut a, if a.sounds { tnl.tx.t(a, "Sounds on") } else { tnl.tx.t(a, "Sounds off") })
         }
         Msg.SetName { s } => { a.draft.player_name = s }
         Msg.SetShots { s } => { a.draft.screenshots_path = s }
@@ -812,15 +880,16 @@ priv fn save_settings(mut a: App) needs { std.sys.Fs, std.sys.Env } {
     c.player_name = c.player_name.trim().clone()
     c.screenshots_path = c.screenshots_path.trim().clone()
     c.logs_path = c.logs_path.trim().clone()
-    if !tnl.host.save_config(c) { show_toast(mut a, "Save failed: config.json could not be written"); return }
+    c.squad_host = tnl.squad.clean_host(c.squad_host)
+    if !tnl.host.save_config(c) { show_toast(mut a, tnl.tx.t(a, "Save failed: config.json could not be written")); return }
     let lang = c.language != a.cfg.language
     let moved = c.logs_path != a.cfg.logs_path || c.screenshots_path != a.cfg.screenshots_path || c.player_name != a.cfg.player_name
     a.cfg = c
     if moved { start_watch(mut a); tnl.qmap.refresh(mut a) }
-    if lang { load_again(mut a) }
+    if lang { a.tr = tnl.tx.load(a.cfg.language); load_again(mut a) }
     a.drawer = false
     a.focus = "none"
-    show_toast(mut a, if lang { "Settings saved · loading names…" } else { "Settings saved" })
+    show_toast(mut a, if lang { tnl.tx.t(a, "Settings saved · loading names…") } else { tnl.tx.t(a, "Settings saved") })
 }
 
 pub fn center_player(mut a: App) {
@@ -839,17 +908,19 @@ pub fn tick(mut a: App, logs: bool) needs { std.sys.Fs } {
             // one alert when the clock passes 5 minutes, not when the app opens later than that
             if left <= 300000 && left > 280000 && a.warned != a.live.raid.started_at {
                 a.warned = a.live.raid.started_at
-                toast_for(mut a, "5 minutes left in the raid", 6000)
+                toast_for(mut a, tnl.tx.t(a, "5 minutes left in the raid"), 6000)
                 sound(mut a, "five")
             }
         }
         // new prices and quests every 6 hours, never during a raid
         if a.now > a.loaded_ts + 6 * 3600000 && a.live.raid.status != "started" { load_again(mut a) }
     }
+    if tnl.history.follow(mut a.raids, mut a.raid_now, a.live, a.now) { tnl.history.save(a.raids) }
+    if logs { a.q_live = tnl.live.active_quests(a.live) }
     let evs = std.mem.take(mut a.live.events)
     for ev in evs {
         match ev {
-            tnl.live.Ev.Map { map, .. } => { if map != a.key { switch_map(mut a, map); show_toast(mut a, "Map: ${map_name(a, map)}") } }
+            tnl.live.Ev.Map { map, .. } => { if map != a.key { switch_map(mut a, map); show_toast(mut a, "${tnl.tx.t(a, "Map")}: ${map_name(a, map)}") } }
             tnl.live.Ev.Position => {
                 if a.live.map != "" && a.live.map != a.key { switch_map(mut a, a.live.map.clone()) }
                 auto_floor(mut a)
@@ -863,28 +934,28 @@ pub fn tick(mut a: App, logs: bool) needs { std.sys.Fs } {
                     a.faction = r.side.clone()
                     a.prefs_dirty = true
                     tnl.qmap.reroute(mut a)
-                    show_toast(mut a, "${if r.side == "scav" { "Scav" } else { "PMC" }} raid · showing your extracts")
+                    show_toast(mut a, "${if r.side == "scav" { "Scav" } else { "PMC" }} · ${tnl.tx.t(a, "showing your extracts")}")
                 }
                 tnl.brief.on_raid(mut a, r)
                 if r.reconnect && (r.status == "started" || r.status == "starting") {
-                    if r.status == "started" { show_toast(mut a, "Reconnected · trail and raid timer kept") }
+                    if r.status == "started" { show_toast(mut a, tnl.tx.t(a, "Reconnected · trail and raid timer kept")) }
                 } else if r.countdown {
-                    show_toast(mut a, "Raid starting…")
+                    show_toast(mut a, tnl.tx.t(a, "Raid starting…"))
                     sound(mut a, "raid")
-                } else if r.status == "started" { show_toast(mut a, "Raid started${if r.map == "" { "" } else { " · ${map_name(a, tnl.live.normalize_map(r.map))}" }}") }
+                } else if r.status == "started" { show_toast(mut a, "${tnl.tx.t(a, "Raid started")}${if r.map == "" { "" } else { " · ${map_name(a, tnl.live.normalize_map(r.map))}" }}") }
             }
             tnl.live.Ev.Quest { id, status } => { if a.auto_sync { tnl.qmap.on_log(mut a, id, status) } }
             tnl.live.Ev.Mode { mode } => {
-                show_toast(mut a, "Game mode: ${if mode == "pve" { "PvE" } else { "PvP" }} · reloading data…")
+                show_toast(mut a, "${tnl.tx.t(a, "Game mode")}: ${if mode == "pve" { "PvE" } else { "PvP" }} · ${tnl.tx.t(a, "reloading data…")}")
                 load_again(mut a)
             }
             tnl.live.Ev.Flea { kind, item, count, buyer } => {
                 let name = if a.game.items.get_view_str(item) is .Some(it) { it.name.clone() } else { "item" }
                 let what = "${if count > 1 { "${count}× " } else { "" }}$name"
                 if kind == "sold" {
-                    toast_for(mut a, "Flea: sold $what${if buyer == "" { "" } else { " to $buyer" }}", 7000)
+                    toast_for(mut a, "${tnl.tx.t(a, "Flea: sold")} $what${if buyer == "" { "" } else { " → $buyer" }}", 7000)
                     sound(mut a, "flea")
-                } else { toast_for(mut a, "Flea: offer expired · $what", 7000) }
+                } else { toast_for(mut a, "${tnl.tx.t(a, "Flea: offer expired")} · $what", 7000) }
             }
             _ => (),
         }
@@ -903,7 +974,7 @@ pub fn arrived(mut a: App, move d: tnl.work.Done) {
         }
         tnl.work.Done.Svg { key, raw } => svg_arrived(mut a, key, raw),
         tnl.work.Done.Guide { id, guide } => { a.guides.insert(id, guide) }
-        tnl.work.Done.Browsed { ok } => { if !ok { show_toast(mut a, "Could not open the browser") } }
+        tnl.work.Done.Browsed { ok } => { if !ok { show_toast(mut a, tnl.tx.t(a, "Could not open the browser")) } }
         tnl.work.Done.Icon { name, small, big } => {
             if small.w > 0 {
                 a.uploads.push(Upload { slot: "c-$name", px: big.px, w: big.w, h: big.h })
@@ -918,5 +989,5 @@ pub fn arrived(mut a: App, move d: tnl.work.Done) {
 }
 
 pub fn prefs(a: App) -> tnl.prefs.Prefs {
-    tnl.prefs.Prefs { layers: a.layers.clone(), faction: a.faction.clone(), follow: a.follow, trail: a.show_trail, panel: a.panel, quests: a.q.clone(), hidden_containers: a.hidden.items().clone(), types_open: a.kinds_open, auto_sync: a.auto_sync, sounds: a.sounds }
+    tnl.prefs.Prefs { layers: a.layers.clone(), faction: a.faction.clone(), follow: a.follow, trail: a.show_trail, panel: a.panel, quests: a.q.clone(), hidden_containers: a.hidden.items().clone(), types_open: a.kinds_open, auto_sync: a.auto_sync, sounds: a.sounds, loose_min: a.loose_min, loose_item: a.loose_item.clone() }
 }

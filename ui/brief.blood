@@ -59,6 +59,46 @@ priv fn none(mut v: ui.View<tnl.app.Msg>, key: str, text: str) {
     v.text(key, text, v.style(ui.Style { color: .Some(tnl.draw.c(tnl.draw.MUTED)), font: tnl.draw.font(12.5, ui.FACE_REGULAR) }))
 }
 
+// Something to take along, for one or more quests. Any of the ids will do.
+pub struct Bring { any: Vec<str>, n: u64, key: bool, quests: Vec<str> }
+
+// Keys and items the open objectives of the followed quests need on the shown map.
+pub fn needed(a: tnl.app.App) -> Vec<Bring> {
+    let out: Vec<Bring> = []
+    for ti in a.q_tasks {
+        let t = a.game.tasks.tasks[ti]
+        if !a.q.active.contains(t.id) { continue }
+        for k in t.keys { if a.q_ids.contains(k.map) { put(mut out, k.any, 0, true, t.name) } }
+        for o in t.objectives {
+            if a.q.done.contains(o.id) { continue }
+            let here = o.maps.is_empty() || tnl.quests.locations(o, a.q_ids).len() > 0
+            for m in o.maps { if a.q_ids.contains(m) { here = true } }
+            if !here { continue }
+            for k in o.keys { put(mut out, k, 0, true, t.name) }
+            if o.bring.len() > 0 { put(mut out, o.bring, std.num.max(1, o.count), false, t.name) }
+        }
+    }
+    out
+}
+
+// The same key once; items add up.
+priv fn put(mut out: Vec<Bring>, any: Vec<str>, n: u64, key: bool, quest: str) {
+    for i in 0..out.len() {
+        if out[i].key != key || out[i].any != any { continue }
+        out[i].n += n
+        if !out[i].quests.contains(quest) { out[i].quests.push(quest.clone()) }
+        return
+    }
+    out.push(Bring { any: any.clone(), n, key, quests: [quest.clone()] })
+}
+
+priv fn bring_name(a: tnl.app.App, b: Bring) -> str {
+    let names: Vec<str> = []
+    for i in 0..std.num.min(b.any.len(), 2u64) { let n = tnl.qmap.item_name(a, b.any[i]); names.push(if n == "" { tnl.tx.t(a, "Unknown item") } else { n }) }
+    let more = if b.any.len() > 2 { " (+${b.any.len() - 2})" } else { "" }
+    "${if b.n > 1 { "${b.n}× " } else { "" }}${std.text.join(names, " ${tnl.tx.t(a, "or")} ")}$more"
+}
+
 pub fn draw(mut v: ui.View<tnl.app.Msg>, a: tnl.app.App, max_h: f32) {
     let r = a.live.raid
     let key = if before(r.status) && r.map != "" { tnl.live.normalize_map(r.map) } else { a.key.clone() }
@@ -67,7 +107,7 @@ pub fn draw(mut v: ui.View<tnl.app.Msg>, a: tnl.app.App, max_h: f32) {
     v.col("brief", ui.Box { w: .Fixed { pt: 400.0 }, h: .Hug, max_h, style: st }) { mut v =>
         v.row("hd", ui.Box { gap: 8.0, align: .Start, pad: ui.Insets { left: 12.0, top: 10.0, right: 12.0, bottom: 8.0, specified: true } }) { mut v =>
             v.col("t", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
-                v.text("k", "RAID BRIEF", v.style(ui.Style { color: .Some(tnl.draw.c(tnl.draw.MUTED)), font: ui.Font { size_pt: 11.0, face: ui.FACE_SEMIBOLD, explicit_face: true, letter_spacing: 1.6 } }))
+                v.text("k", tnl.tx.t(a, "RAID BRIEF"), v.style(ui.Style { color: .Some(tnl.draw.c(tnl.draw.MUTED)), font: ui.Font { size_pt: 11.0, face: ui.FACE_SEMIBOLD, explicit_face: true, letter_spacing: 1.6 } }))
                 v.text("n", tnl.app.map_name(a, key), v.style(ui.Style { color: .Some(tnl.draw.c(tnl.draw.TEXT)), font: ui.Font { size_pt: 18.0, face: ui.FACE_BOLD, explicit_face: true, letter_spacing: 0.7 } }))
                 let min = if r.duration_min > 0 && before(r.status) { r.duration_min } else { d.raid_min }
                 let line = "${if min > 0 { "$min min · " } else { "" }}${if a.live.game_mode == "pve" { "PvE" } else { "PvP" }} · ${if a.faction == "scav" { "Scav" } else { "PMC" }}"
@@ -77,14 +117,14 @@ pub fn draw(mut v: ui.View<tnl.app.Msg>, a: tnl.app.App, max_h: f32) {
         }
         v.rect("hr", ui.Box { h: .Fixed { pt: 1.0 }, style: v.style(ui.Style { bg: .Some(tnl.draw.c(tnl.draw.LINE)) }) })
         v.scroll("body", ui.Box { w: .Fill, h: .Hug, max_h: max_h - 76.0, gap: 4.0, pad: ui.Insets { left: 12.0, top: 4.0, right: 12.0, bottom: 12.0, specified: true } }) { mut v =>
-            head(mut v, a, "hb", "boss", "BOSSES", "")
+            head(mut v, a, "hb", "boss", tnl.tx.t(a, "BOSSES"), "")
             let last: u64 = 0
             let where_key = ""
             let where_name = ""
             for g in a.game.world.goons { if g.ts > last { last = g.ts; where_key = g.map.clone(); where_name = g.name.clone() } }
             if last > 0 && a.now < last + FRESH_MS {
                 let here = tnl.live.normalize_map(where_key) == key
-                row(mut v, "goons", "Goons", if here { "HERE" } else { "seen" }, "last reported on $where_name ${tnl.draw.ago(a.now, last)}", here)
+                row(mut v, "goons", "Goons", if here { tnl.tx.t(a, "HERE") } else { tnl.tx.t(a, "seen") }, "${tnl.tx.t(a, "last reported on")} $where_name ${tnl.draw.ago(a, last)}", here)
             }
             for i in 0..d.roster.len() {
                 let b = d.roster[i]
@@ -92,24 +132,32 @@ pub fn draw(mut v: ui.View<tnl.app.Msg>, a: tnl.app.App, max_h: f32) {
                 for (n, ch) in b.places { parts.push("$n ${tnl.app.pct(ch)}") }
                 row(mut v, "b$i", b.name, tnl.app.pct(b.chance), std.text.join(parts, ", "), false)
             }
-            if d.roster.is_empty() { none(mut v, "nob", "No boss on this map") }
+            if d.roster.is_empty() { none(mut v, "nob", tnl.tx.t(a, "No boss on this map")) }
             let mine: Vec<u64> = []
             if key == a.key { for ti in a.q_tasks { if a.q.active.contains(a.game.tasks.tasks[ti].id) { mine.push(ti) } } }
-            head(mut v, a, "hq", "quest", "YOUR QUESTS HERE", "${mine.len()}")
+            let take: Vec<Bring> = if key == a.key { needed(a) } else { [] }
+            if take.len() > 0 {
+                head(mut v, a, "hk", "key", tnl.tx.t(a, "TAKE WITH YOU"), "${take.len()}")
+                for i in 0..take.len() {
+                    let b = take[i]
+                    row(mut v, "k$i", bring_name(a, b), "", "${if b.key { tnl.tx.t(a, "Key") } else { tnl.tx.t(a, "Item") }} · ${std.text.join(b.quests, ", ")}", false)
+                }
+            }
+            head(mut v, a, "hq", "quest", tnl.tx.t(a, "YOUR QUESTS HERE"), "${mine.len()}")
             for ti in mine {
                 let t = a.game.tasks.tasks[ti]
                 row(mut v, "q$ti", t.name, "", if a.game.tasks.traders.get_view_str(t.trader) is .Some(tr) { tr.name.clone() } else { "" }, false)
             }
-            if mine.is_empty() { none(mut v, "noq", "No active quest on this map") }
+            if mine.is_empty() { none(mut v, "noq", tnl.tx.t(a, "No active quest on this map")) }
             let n: u64 = 0
             for e in d.extracts { if e.faction == "shared" || e.faction == a.faction { n += 1 } }
-            head(mut v, a, "he", "extract", "EXTRACTS", "$n")
+            head(mut v, a, "he", "extract", tnl.tx.t(a, "EXTRACTS"), "$n")
             for i in 0..d.extracts.len() {
                 let e = d.extracts[i]
                 if e.faction != "shared" && e.faction != a.faction { continue }
                 let tags: Vec<str> = []
-                if e.faction == "shared" { tags.push("CO-OP") }
-                if e.switch { tags.push("SWITCH") }
+                if e.faction == "shared" { tags.push(tnl.tx.t(a, "CO-OP")) }
+                if e.switch { tags.push(tnl.tx.t(a, "SWITCH")) }
                 way(mut v, "e$i", e.name, tnl.app.faction_color(e.faction), tags)
             }
             for i in 0..d.transits.len() { way(mut v, "t$i", d.transits[i].name, "#a873ea", []) }

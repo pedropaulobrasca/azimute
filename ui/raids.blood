@@ -1,0 +1,60 @@
+namespace tnl.raids
+
+// The raids tab: past raids, newest first. A click shows the raid's trail on its map.
+
+priv fn two(n: u64) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+// "29/12 21:05" in local time
+priv fn when(a: tnl.app.App, ts: u64) -> str {
+    let d = std.time.utc(std.time.Timestamp { ns: (ts.to_i64() + a.tz_ms) * 1000000 })
+    "${two(d.date.day.to_i64().to_u64())}/${two(d.date.month.to_i64().to_u64())} ${two(d.time.hour.to_i64().to_u64())}:${two(d.time.minute.to_i64().to_u64())}"
+}
+
+pub fn toggle(mut a: tnl.app.App, started: u64) needs { std.sys.Fs } {
+    if a.raid_shown == started { a.raid_shown = 0; return }
+    a.raid_shown = started
+    let .Some(r) = shown(a) else { return }
+    if r.map != a.key { let k = r.map.clone(); tnl.app.switch_map(mut a, k) }
+    if r.trail.is_empty() { return }
+    let (x0, y0) = tnl.app.wpx(a, r.trail[0].x, r.trail[0].z)
+    let (x1, y1) = (x0, y0)
+    for p in r.trail {
+        let (x, y) = tnl.app.wpx(a, p.x, p.z)
+        x0 = std.num.min(x0, x)
+        y0 = std.num.min(y0, y)
+        x1 = std.num.max(x1, x)
+        y1 = std.num.max(y1, y)
+    }
+    a.follow = false
+    tnl.cam.fit(mut a.cam, x0, y0, x1, y1)
+    a.cam.z = std.num.min(a.cam.z, a.meta.max_zoom - 1.0)
+    tnl.cam.center_on(mut a.cam, (x0 + x1) / 2.0, (y0 + y1) / 2.0)
+}
+
+pub fn shown(a: tnl.app.App) -> Option<tnl.history.Raid> {
+    if a.raid_shown == 0 { return .None }
+    for r in a.raids { if r.started == a.raid_shown { return .Some(r.clone()) } }
+    .None
+}
+
+pub fn tab(mut v: ui.View<tnl.app.Msg>, a: tnl.app.App) {
+    let muted = v.style(ui.Style { color: .Some(tnl.draw.c(tnl.draw.MUTED)), font: tnl.draw.font(12.0, ui.FACE_REGULAR) })
+    v.text_box("hint", tnl.tx.t(a, "Click a raid to see its trail. A trail has the spots where you took a screenshot."), .Fill, .Hug, muted)
+    if a.raids.is_empty() { v.text_box("none", tnl.tx.t(a, "No raids yet: they are added when a raid ends."), .Fill, .Hug, muted) }
+    for k in 0..a.raids.len() {
+        let r = a.raids[a.raids.len() - 1 - k]
+        let on = a.raid_shown == r.started
+        let st = v.style(ui.Style { radius: 6.0, border_w: 1.0, border: .Some(tnl.draw.c(if on { tnl.draw.KHAKI } else { tnl.draw.LINE })), bg: .Some(ui.Color.from_rgb(0u32, 0.3)), hover_bg: .Some(tnl.draw.c(tnl.draw.RAISE2)), pad: ui.Insets.xy(10.0, 8.0) })
+        v.col("r${r.started}", ui.Box { w: .Fixed { pt: 334.0 }, gap: 3.0, style: st }) { mut v =>
+            v.row("a", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
+                v.text("m", tnl.app.map_name(a, r.map), v.style(ui.Style { color: .Some(tnl.draw.c(tnl.draw.TEXT)), font: tnl.draw.font(14.0, ui.FACE_SEMIBOLD) }))
+                if r.side != "" { v.text("s", if r.side == "scav" { "Scav" } else { "PMC" }, v.style(ui.Style { color: .Some(tnl.draw.hex(tnl.app.faction_color(r.side), 1.0)), font: tnl.draw.font(12.0, ui.FACE_SEMIBOLD) })) }
+                v.spacer("sp", .Fill, .Fixed { pt: 1.0 })
+                v.text("w", when(a, r.started), v.style(ui.Style { color: .Some(tnl.draw.c(tnl.draw.MUTED)), font: tnl.draw.mono(12.0) }))
+            }
+            let min = (std.num.max(r.ended, r.started) - r.started) / 60000
+            v.text("b", "$min min · ${r.trail.len()} ${tnl.tx.t(a, "positions")} · ${std.f64.round(tnl.history.walked(r)).to_i64()} m", muted)
+        }
+        v.on_click(tnl.app.Msg.RaidShow { started: r.started })
+    }
+}

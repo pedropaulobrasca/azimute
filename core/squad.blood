@@ -1,0 +1,347 @@
+namespace tnl.squad
+
+// Friends on the map. Either join a friend's app (config squadHost) or let friends join this one
+// (squadShare, off by default: only then a port is opened). Speaks the web version's (v1) protocol.
+// Two threads do the network part; the window exchanges a few values with them through the Hub.
+
+const MATE_MS: u64 = 7200000 // a mate not heard of for 2 h is gone
+const POLL_MS: u64 = 3000
+const QUESTS_MS: u64 = 60000
+const MATES_MAX: u64 = 20
+const PINS_MAX: u64 = 200
+
+pub enum PinOp { Add { pin: tnl.state.Pin }, Delete { id: str } }
+
+pub struct Hub {
+    // set by the window
+    host: str = "" // http://1.2.3.4:7777 of the friend, empty = not joined
+    quit: bool = false
+    share: bool = false
+    port: u64 = 7777
+    name: str = ""
+    me: Option<tnl.state.Player> = .None
+    active: Vec<str> = []
+    pins: Vec<tnl.state.Pin> = [] // own ones, for who joined
+    out: Vec<PinOp> = [] // for the friend's app
+    // set by the network threads
+    mates: Map<str, tnl.state.Player> = Map.new()
+    quests: Map<str, (Vec<str>, u64)> = Map.new()
+    host_pins: Vec<tnl.state.Pin> = []
+    came: Vec<PinOp> = [] // pins mates added or deleted here
+    online: bool = false // the friend's app answers
+    serving: bool = false
+    failed: bool = false // the port could not be opened
+}
+
+// What the user typed, as an address: "192.168.0.10:7777" gets http:// and no path.
+pub fn clean_host(s: str) -> str {
+    let t = s.trim()
+    if t == "" { return "" }
+    let full = if t.starts_with("http://") || t.starts_with("https://") { t.clone() } else { "http://$t" }
+    while full.ends_with("/") { full = full[0..full.len() - 1].clone() }
+    full
+}
+
+// At most n bytes, never through the middle of a letter.
+pub fn cut(s: str, n: u64) -> str {
+    let end = std.num.min(n, s.len())
+    while end > 0 && end < s.len() && !ui.utf8_is_lead(s.byte(end)) { end -= 1 }
+    s[0..end].clone()
+}
+
+// ---------------------------------------------------------------- what others send: checked field by field
+
+pub fn player_of(n: std.json.DocNode, now: u64) -> Option<tnl.state.Player> {
+    let name = cut(tnl.j.s(n, "name").trim(), 30)
+    let x = tnl.j.f(n, "x", std.f64.NAN)
+    let y = tnl.j.f(n, "y", 0.0)
+    let z = tnl.j.f(n, "z", std.f64.NAN)
+    if name == "" || !std.f64.is_finite(x) || !std.f64.is_finite(y) || !std.f64.is_finite(z) { return .None }
+    let w = tnl.j.f(n, "yaw", std.f64.NAN)
+    let yaw: Option<f64> = if std.f64.is_finite(w) { .Some(w) } else { .None }
+    let map = tnl.live.normalize_map(cut(tnl.j.s(n, "map"), 40))
+    .Some(tnl.state.Player { name, x, y, z, yaw, map, ts: std.num.min(tnl.j.u(n, "ts", now), now), source: "squad" })
+}
+
+pub fn pin_of(n: std.json.DocNode, now: u64) -> Option<tnl.state.Pin> {
+    let x = tnl.j.f(n, "x", std.f64.NAN)
+    let z = tnl.j.f(n, "z", std.f64.NAN)
+    if !std.f64.is_finite(x) || !std.f64.is_finite(z) { return .None }
+    let h = tnl.j.f(n, "y", std.f64.NAN)
+    let y: Option<f64> = if std.f64.is_finite(h) { .Some(h) } else { .None }
+    let color = tnl.j.s(n, "color")
+    let known = false
+    for c in tnl.app.PIN_COLORS { if c == color { known = true } }
+    .Some(tnl.state.Pin {
+        id: cut(tnl.j.s(n, "id"), 40)
+        map: tnl.live.normalize_map(cut(tnl.j.s(n, "map"), 40))
+        x, y, z
+        label: cut(tnl.j.s(n, "label"), 60)
+        color: if known { color } else { tnl.app.PIN_COLORS[0].clone() }
+        by: cut(tnl.j.s(n, "by"), 30)
+        ts: std.num.min(tnl.j.u(n, "ts", now), now)
+    })
+}
+
+pub fn quest_ids(n: std.json.DocNode) -> Vec<str> {
+    let out: Vec<str> = []
+    for id in tnl.j.strs(n, "active") {
+        if id.len() != 24 || out.len() >= 300 { continue }
+        let hex = true
+        for i in 0..24u64 { let c = id.byte(i); if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) { hex = false } }
+        if hex { out.push(id.clone()) }
+    }
+    out
+}
+
+priv fn put_mate(mut h: Hub, p: tnl.state.Player) {
+    if p.name == h.name || (h.mates.len() >= MATES_MAX && !h.mates.contains(p.name)) { return }
+    h.mates.insert(p.name.clone(), p.clone())
+}
+
+pub fn forget_old(mut h: Hub, now: u64) {
+    h.mates.retain { _, p => p.ts + MATE_MS > now }
+    h.quests.retain { _, q => q.1 + MATE_MS > now }
+}
+
+// The whole state of a friend's app.
+pub fn merge(mut h: Hub, raw: [u8], now: u64) -> bool {
+    let doc = std.json.Doc.parse_bytes(raw) catch { _ => return false }
+    let root = doc.root()
+    if !root.is_object() { return false }
+    h.mates = Map.new()
+    if root.get("squad") is .Some(sq) { tnl.j.each_value(sq) { p => if player_of(p, now) is .Some(m) { put_mate(mut h, m) } } }
+    if root.get("player") is .Some(p) { if p.is_object() { if player_of(p, now) is .Some(m) { put_mate(mut h, m) } } }
+    h.host_pins = []
+    tnl.j.each(root, "pins") { p => if h.host_pins.len() < PINS_MAX { if pin_of(p, now) is .Some(x) { h.host_pins.push(x) } } }
+    h.quests = Map.new()
+    if root.get("squadQuests") is .Some(q) {
+        if q.is_object() {
+            let it = q.fields()
+            loop {
+                let .Some(f) = it.next(q) else { break }
+                let name = cut(f.key_str(), 30)
+                if name != h.name && h.quests.len() < MATES_MAX { h.quests.insert(name, (quest_ids(f.value), now)) }
+            }
+        }
+    }
+    true
+}
+
+// ---------------------------------------------------------------- joined to a friend
+
+@derive(std.Json)
+struct Quests { name: str = "", active: Vec<str> = [] }
+
+priv fn send(move req: http.ClientRequest) -> Option<http.ClientResponse> needs { http.Client } {
+    let r = http.Client.execute(req.with_timeout(http.ClientTimeout { connect_ms: 3000, headers_ms: 5000, total_ms: 8000, idle_ms: 5000 }).with_max_response_bytes(4000000)) catch { _ => return .None }
+    .Some(r)
+}
+
+struct Turn { quit: bool, host: str, name: str, me: Option<tnl.state.Player>, active: Vec<str>, out: Vec<PinOp> }
+
+// Until the program ends. Sleeps when nothing is joined.
+pub fn join(link: view std.sync.Shared<std.sync.Mutex<Hub>>) needs { http.Client, std.sys.Clock } {
+    let host = ""
+    let sent_ts: u64 = 0
+    let sent_quests = ""
+    let quests_at: u64 = 0
+    let polled_at: u64 = 0
+    loop {
+        std.time.sleep(std.time.Duration { ns: 500000000 })
+        let now = tnl.host.now_ms()
+        let t = std.sync.Shared.with_mutex(link) { mut h =>
+            Turn { quit: h.quit, host: h.host.clone(), name: h.name.clone(), me: h.me.clone(), active: h.active.clone(), out: std.mem.take(mut h.out) }
+        }
+        if t.quit { break }
+        if t.host != host { host = t.host.clone(); sent_ts = 0; quests_at = 0; polled_at = 0 }
+        if host == "" { continue }
+        let changed = t.out.len() > 0
+        // own position and quests
+        if t.name != "" {
+            if t.me is .Some(p) {
+                if p.ts != sent_ts {
+                    let q = p.clone()
+                    q.name = t.name.clone()
+                    if send(http.ClientRequest.post("$host/api/squad/position").with_json_body(std.json.encode(q))) is .Some(_) { sent_ts = p.ts; changed = true }
+                }
+            }
+            let body = std.json.encode(Quests { name: t.name.clone(), active: t.active.clone() })
+            if body != sent_quests || now > quests_at + QUESTS_MS {
+                if send(http.ClientRequest.post("$host/api/squad/quests").with_json_body(body)) is .Some(_) { sent_quests = body; quests_at = now }
+            }
+        }
+        // pins; one that did not get through is tried again
+        let left: Vec<PinOp> = []
+        for op in t.out {
+            let got = match op {
+                PinOp.Add { pin } => send(http.ClientRequest.post("$host/api/pins").with_json_body(std.json.encode(pin))),
+                PinOp.Delete { id } => send(http.ClientRequest.delete("$host/api/pins/$id")),
+            }
+            if got.is_none() { left.push(op.clone()) }
+        }
+        if !changed && now < polled_at + POLL_MS { if left.is_empty() { continue } }
+        polled_at = now
+        let ans = send(http.ClientRequest.get("$host/api/state"))
+        std.sync.Shared.with_mutex(link) { mut h =>
+            if h.host == host {
+                for op in left { if h.out.len() < PINS_MAX { h.out.push(op.clone()) } }
+                h.online = if ans is .Some(r) { r.status == 200 && merge(mut h, r.body.view_of(), now) } else { false }
+                forget_old(mut h, now)
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- friends join this app
+
+@derive(std.Json)
+struct Shared1 { active: Vec<str> = [], ts: u64 = 0 }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct State {
+    map: str = ""
+    player: Option<tnl.state.Player> = .None
+    squad: Map<str, tnl.state.Player> = Map.new()
+    pins: Vec<tnl.state.Pin> = []
+    squad_quests: Map<str, Shared1> = Map.new()
+}
+
+pub fn state_json(h: Hub, now: u64) -> str {
+    let st = State { squad: h.mates.clone(), pins: h.pins.clone() }
+    if h.me is .Some(p) { let q = p.clone(); q.name = h.name.clone(); st.map = q.map.clone(); if q.name != "" { st.player = .Some(q) } }
+    h.quests.for_each { k, q => st.squad_quests.insert(k.clone(), Shared1 { active: q.0.clone(), ts: q.1 }) }
+    if h.name != "" { st.squad_quests.insert(h.name.clone(), Shared1 { active: h.active.clone(), ts: now }) }
+    std.json.encode(st)
+}
+
+// A request of a mate. Returns the status and the JSON answer.
+pub fn answer(mut h: Hub, route: u32, body: [u8], id: str, now: u64) -> (u16, str) {
+    if route == 0 { return (200, state_json(h, now)) }
+    if route == 4 {
+        let keep: Vec<tnl.state.Pin> = []
+        for p in h.pins { if p.id != id { keep.push(p.clone()) } }
+        if keep.len() < h.pins.len() { h.pins = keep; h.came.push(PinOp.Delete { id: id.clone() }) }
+        return (200, "{\"ok\":true}")
+    }
+    let doc = std.json.Doc.parse_bytes(body) catch { _ => return (400, "{\"error\":\"bad json\"}") }
+    let n = doc.root()
+    if !n.is_object() { return (400, "{\"error\":\"bad json\"}") }
+    forget_old(mut h, now)
+    match route {
+        1 => {
+            let .Some(p) = player_of(n, now) else { return (400, "{\"error\":\"name, x, y, z required\"}") }
+            p.ts = now
+            put_mate(mut h, p)
+        }
+        2 => {
+            let name = cut(tnl.j.s(n, "name").trim(), 30)
+            if name == "" { return (400, "{\"error\":\"name required\"}") }
+            if name != h.name && (h.quests.len() < MATES_MAX || h.quests.contains(name)) { h.quests.insert(name, (quest_ids(n), now)) }
+        }
+        _ => {
+            let .Some(p) = pin_of(n, now) else { return (400, "{\"error\":\"x, z required\"}") }
+            if h.pins.len() >= PINS_MAX { return (409, "{\"error\":\"too many pins\"}") }
+            p.id = "s$now-${h.pins.len()}"
+            p.ts = now
+            h.pins.push(p.clone())
+            h.came.push(PinOp.Add { pin: p.clone() })
+            return (200, std.json.encode(p))
+        }
+    }
+    (200, "{\"ok\":true}")
+}
+
+priv fn json(status: u16, move text: str) -> http.Response {
+    let r = http.Response.text(status, move text)
+    r.content_type = "application/json"
+    r
+}
+
+layer Mates(link: view std.sync.Shared<std.sync.Mutex<Hub>>): http.App needs { std.sys.Clock } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(http.Method.Get, "/api/state", 0u32)?
+        b.add(http.Method.Post, "/api/squad/position", 1u32)?
+        b.add(http.Method.Post, "/api/squad/quests", 2u32)?
+        b.add(http.Method.Post, "/api/pins", 3u32)?
+        b.add(http.Method.Delete, "/api/pins/{id}", 4u32)?
+        b.add(http.Method.Get, "/api/events", 5u32)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        if http.unmatched_response(req) is .Some(r) { return r }
+        let now = tnl.host.now_ms()
+        let route = req.route_id()
+        if route == 5 {
+            // v1 listens to an event stream and opens it again 5 s after it ends: one state per visit is enough
+            let text = std.sync.Shared.with_mutex(link) { mut h => state_json(h, now) }
+            let r = http.Response.text(200, "event: state\ndata: $text\n\n")
+            r.content_type = "text/event-stream"
+            return r
+        }
+        // a web page cannot send this type to us without asking first, and we never allow it
+        if route >= 1 && route <= 3 && !(req.header("content-type") ?? "").lower().starts_with("application/json") { return json(415, "{\"error\":\"json only\"}") }
+        let id = req.param(0) ?? ""
+        let body = req.body_bytes()
+        let (status, text) = std.sync.Shared.with_mutex(link) { mut h => answer(mut h, route, body, id, now) }
+        json(status, text)
+    }
+}
+
+// Until the program ends: a port is open only while sharing is on.
+pub fn serve(link: view std.sync.Shared<std.sync.Mutex<Hub>>) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    loop {
+        let (quit, share, port) = std.sync.Shared.with_mutex(link) { mut h => (h.quit, h.share, h.port) }
+        if quit { break }
+        if !share { std.time.sleep(std.time.Duration { ns: 1000000000 }); continue }
+        provide { Mates(link) } {
+            let ok = true
+            std.sync.Shared.with_mutex(link) { mut h => h.serving = true; h.failed = false }
+            http.serve_with(port.to_u16(), http.ServeOptions { addr: http.ANY_ADDR, config: http.Config { max_body: 65536, idle_ms: 15000 }, max_conns: 32, tick_ms: .Some(1000), drain_ms: 500 }) { _ =>
+                let go = std.sync.Shared.with_mutex(link) { mut h => h.share && h.port == port && !h.quit }
+                if go { http.TickAction.Continue } else { http.TickAction.Stop }
+            } catch { _ => { ok = false } }
+            std.sync.Shared.with_mutex(link) { mut h => h.serving = false; h.failed = !ok }
+            if !ok { std.time.sleep(std.time.Duration { ns: 5000000000 }) }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- tests
+
+test "addresses" {
+    assert clean_host(" 192.168.0.10:7777/ ") == "http://192.168.0.10:7777"
+    assert clean_host("https://x.y") == "https://x.y"
+    assert clean_host("  ") == ""
+}
+
+test "a host takes positions, quests and pins, and refuses bad ones" {
+    let h = Hub { name: "me" }
+    let (a, _) = answer(mut h, 1, std.bytes.of_str("{\"name\":\"bob\",\"x\":1,\"y\":2,\"z\":3,\"yaw\":90,\"map\":\"night-factory\",\"ts\":5}").view_of(), "", 1000)
+    assert a == 200 && (h.mates.lookup("bob") ?? tnl.state.Player {}).map == "factory"
+    let (b, _) = answer(mut h, 1, std.bytes.of_str("{\"name\":\"eve\",\"x\":\"no\",\"z\":3}").view_of(), "", 1000)
+    let (c, _) = answer(mut h, 1, std.bytes.of_str("nonsense").view_of(), "", 1000)
+    assert b == 400 && c == 400 && h.mates.len() == 1
+    let _ = answer(mut h, 1, std.bytes.of_str("{\"name\":\"me\",\"x\":1,\"y\":2,\"z\":3}").view_of(), "", 1000)
+    assert h.mates.len() == 1
+    let _ = answer(mut h, 2, std.bytes.of_str("{\"name\":\"bob\",\"active\":[\"5936d90786f7742b1420ba5b\",\"<script>\"]}").view_of(), "", 1000)
+    assert (h.quests.lookup("bob") ?? ([], 0)).0.len() == 1
+    let (d, _) = answer(mut h, 3, std.bytes.of_str("{\"x\":1,\"z\":2,\"label\":\"here\",\"color\":\"red\",\"by\":\"bob\",\"map\":\"customs\"}").view_of(), "", 1000)
+    assert d == 200 && h.pins.len() == 1 && h.pins[0].color == tnl.app.PIN_COLORS[0] && h.came.len() == 1
+    let _ = answer(mut h, 4, std.bytes.of_str("").view_of(), h.pins[0].id.clone(), 1000)
+    assert h.pins.is_empty() && h.came.len() == 2
+    forget_old(mut h, 1000 + MATE_MS)
+    assert h.mates.is_empty()
+}
+
+test "what a host says reaches who joined, without themselves" {
+    let h = Hub { name: "host", me: .Some(tnl.state.Player { name: "x", x: 1.0, z: 2.0, map: "customs", ts: 900 }) }
+    let _ = answer(mut h, 1, std.bytes.of_str("{\"name\":\"bob\",\"x\":1,\"y\":2,\"z\":3,\"map\":null}").view_of(), "", 1000)
+    h.pins = [tnl.state.Pin { id: "1", map: "customs", label: "a" }]
+    let raw = state_json(h, 1000)
+    let j = Hub { name: "bob" }
+    assert merge(mut j, std.bytes.of_str(raw).view_of(), 2000)
+    assert j.mates.len() == 1 && j.mates.contains("host") && j.host_pins.len() == 1 && j.quests.contains("host")
+    assert !merge(mut j, std.bytes.of_str("<html>").view_of(), 2000)
+}

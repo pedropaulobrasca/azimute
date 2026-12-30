@@ -1,0 +1,92 @@
+namespace tnl.history
+
+// Past raids (cache/raids.json): map, side, when, how long, and the trail of the positions taken in them.
+
+const FILE: str = "cache/raids.json"
+const KEEP: u64 = 100
+
+@derive(std.Json)
+pub struct Raid {
+    map: str = ""
+    side: str = ""
+    started: u64 = 0 // ms
+    ended: u64 = 0 // 0 while it runs
+    limit: u64 = 0 // when its clock runs out, at the latest
+    trail: Vec<tnl.state.Pt> = []
+}
+
+pub fn load() -> Vec<Raid> needs { std.sys.Fs } {
+    let raw = std.sys.Fs.read_text(FILE) catch { _ => return [] }
+    std.json.decode<Vec<Raid>>(raw) catch { _ => [] }
+}
+
+pub fn save(list: Vec<Raid>) needs { std.sys.Fs } {
+    std.sys.Fs.make_dir_all("cache") catch { _ => {} }
+    let text = std.json.encode(list)
+    std.sys.Fs.write_atomic(FILE, std.bytes.of_str(text).view_of()) catch { _ => {} }
+}
+
+// Follows the raid the log tells about. Returns true when a raid was closed (the list needs a save).
+pub fn follow(mut list: Vec<Raid>, mut run: Option<Raid>, l: tnl.live.Live, now: u64) -> bool {
+    let r = l.raid
+    let map = tnl.live.normalize_map(r.map)
+    // a game closed in the middle of a raid never logs its end: the clock ends it
+    let limit = r.started_at + (if r.duration_min > 0 { r.duration_min + 5 } else { 65 }) * 60000
+    let on = r.status == "started" && r.started_at > 0 && now < limit
+    let closed = false
+    if run is .Some(cur) {
+        if !on || cur.started != r.started_at {
+            let done = cur.clone()
+            done.ended = std.num.max(std.num.min(now, done.limit), done.started)
+            list.push(done)
+            if list.len() > KEEP { let _ = list.remove(0) catch { _ => Raid {} } }
+            run = .None
+            closed = true
+        }
+    }
+    if !on { return closed }
+    if run.is_none() {
+        // a reconnect goes on with the same raid
+        let next = Raid { map: map.clone(), side: r.side.clone(), started: r.started_at, limit }
+        if list.len() > 0 && list[list.len() - 1].started == r.started_at { next = list.pop() ?? next; next.ended = 0 }
+        run = .Some(next)
+    }
+    if run is .Some(cur) {
+        let last = if cur.trail.len() > 0 { cur.trail[cur.trail.len() - 1].ts } else { std.num.max(cur.started, 180000) - 180000 }
+        if l.trail.len() > 0 && l.trail[l.trail.len() - 1].ts > last && map == cur.map {
+            let next = cur.clone()
+            if next.side == "" { next.side = r.side.clone() }
+            for p in l.trail { if p.ts > last { next.trail.push(p) } }
+            run = .Some(next)
+        }
+    }
+    closed
+}
+
+// Metres along the trail.
+pub fn walked(r: Raid) -> f64 {
+    let d = 0.0
+    for i in 1..std.num.max(1, r.trail.len()) { d += std.f64.hypot(r.trail[i].x - r.trail[i - 1].x, r.trail[i].z - r.trail[i - 1].z) }
+    d
+}
+
+test "a raid is kept with its trail, a reconnect continues it" {
+    let list: Vec<Raid> = []
+    let run: Option<Raid> = .None
+    let l = tnl.live.Live {}
+    l.raid = tnl.live.Raid { status: "started", map: "customs", started_at: 1000000, side: "pmc" }
+    l.trail = [tnl.state.Pt { x: 0.0, z: 0.0, ts: 5 }, tnl.state.Pt { x: 0.0, z: 0.0, ts: 1000100 }]
+    assert !follow(mut list, mut run, l, 1000200)
+    l.trail.push(tnl.state.Pt { x: 3.0, z: 4.0, ts: 1000300 })
+    let _ = follow(mut list, mut run, l, 1000400)
+    l.raid = tnl.live.Raid { status: "ended", map: "customs" }
+    assert follow(mut list, mut run, l, 1002000)
+    assert list.len() == 1 && list[0].trail.len() == 2 && list[0].ended == 1002000 && walked(list[0]) == 5.0
+    l.raid = tnl.live.Raid { status: "started", map: "customs", started_at: 1000000 }
+    assert !follow(mut list, mut run, l, 1003000)
+    assert list.is_empty() && run.is_some()
+    // the end was never logged
+    assert follow(mut list, mut run, l, 900000000)
+    assert list.len() == 1 && list[0].ended == 1000000 + 65 * 60000
+    assert !follow(mut list, mut run, l, 900001000) && run.is_none()
+}

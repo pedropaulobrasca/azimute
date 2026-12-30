@@ -24,14 +24,14 @@ priv fn check(mut v: ui.View<tnl.app.Msg>, a: tnl.app.App, key: str, text: str, 
     v.on_click(move msg)
 }
 
-priv fn watching(mut v: ui.View<tnl.app.Msg>, key: str, ok: bool, dir: str) {
+priv fn watching(mut v: ui.View<tnl.app.Msg>, a: tnl.app.App, key: str, ok: bool, dir: str) {
     v.row(key, ui.Box { gap: 5.0, align: .Start }) { mut v =>
         v.text("d", "●", v.style(ui.Style { color: .Some(tnl.draw.c(if ok { tnl.draw.OK } else { tnl.draw.BAD })), font: tnl.draw.font(11.5, ui.FACE_REGULAR) }))
-        small(mut v, "t", if ok { "watching $dir" } else { "not watching: $dir not found" })
+        small(mut v, "t", if ok { "${tnl.tx.t(a, "watching")} $dir" } else { "${tnl.tx.t(a, "folder not found")}: $dir" })
     }
 }
 
-priv fn choice(mut v: ui.View<tnl.app.Msg>, key: str, text: str, on: bool, move msg: tnl.app.Msg) {
+pub fn choice(mut v: ui.View<tnl.app.Msg>, key: str, text: str, on: bool, move msg: tnl.app.Msg) {
     let st = v.style(ui.Style { pad: ui.Insets.xy(0.0, 7.0), bg: .Some(tnl.draw.c(if on { tnl.draw.OLIVE2 } else { tnl.draw.RAISE })), hover_bg: .Some(tnl.draw.c(if on { tnl.draw.OLIVE2 } else { tnl.draw.RAISE2 })), radius: 4.0, border_w: 1.0, border: .Some(tnl.draw.c(if on { tnl.draw.OLIVE } else { tnl.draw.LINE2 })) })
     v.row(key, ui.Box { w: .Fill, h: .Hug, justify: .Center, style: st }) { mut v => v.text("t", text, v.style(ui.Style { color: .Some(tnl.draw.c(if on { 0xf1ecd0u32 } else { tnl.draw.MUTED })), font: tnl.draw.font(13.0, ui.FACE_SEMIBOLD) })) }
     v.on_click(move msg)
@@ -43,23 +43,23 @@ pub fn tab(mut v: ui.View<tnl.app.Msg>, a: tnl.app.App) {
         let box = v.style(ui.Style { radius: 6.0, border_w: 1.0, border: .Some(tnl.draw.c(tnl.draw.LINE2)), pad: ui.Insets.xy(12.0, 10.0) })
         v.col("now", ui.Box { gap: 10.0, style: box }) { mut v =>
             v.col("side", ui.Box { gap: 5.0 }) { mut v =>
-                label(mut v, "l", "I play as")
+                label(mut v, "l", tnl.tx.t(a, "I play as"))
                 v.row("seg", ui.Box { w: .Fixed { pt: 180.0 }, gap: 4.0 }) { mut v =>
                     choice(mut v, "pmc", "PMC", a.faction != "scav", tnl.app.Msg.Faction { scav: false })
                     choice(mut v, "scav", "Scav", a.faction == "scav", tnl.app.Msg.Faction { scav: true })
                 }
-                small(mut v, "s", "Extracts of the other side are hidden. Shared extracts count for both. The game log switches this by itself when a raid starts.")
+                small(mut v, "s", tnl.tx.t(a, "Extracts of the other side are hidden. Shared extracts count for both. The game log switches this by itself when a raid starts."))
             }
-            check(mut v, a, "sync", "Auto-sync quests from game", a.auto_sync, tnl.app.Msg.AutoSync)
-            check(mut v, a, "snd", "Sounds: raid starting, 5 min left, flea sale", a.sounds, tnl.app.Msg.Sounds)
+            check(mut v, a, "sync", tnl.tx.t(a, "Auto-sync quests from game"), a.auto_sync, tnl.app.Msg.AutoSync)
+            check(mut v, a, "snd", tnl.tx.t(a, "Sounds: raid starting, 5 min left, flea sale"), a.sounds, tnl.app.Msg.Sounds)
         }
         if a.live.group.len() > 0 {
             v.col("group", ui.Box { gap: 5.0, style: box }) { mut v =>
-                kicker(mut v, "k", "YOUR GROUP (FROM THE GAME)")
+                kicker(mut v, "k", tnl.tx.t(a, "YOUR GROUP (FROM THE GAME)"))
                 let i: u64 = 0
                 for n in a.live.group.keys() {
                     let g = a.live.group.lookup(n) ?? tnl.live.Member {}
-                    let info = "${g.side}${if g.level is .Some(l) { " · lvl $l" } else { "" }}${if g.ready { " · ready" } else { "" }}"
+                    let info = "${g.side}${if g.level is .Some(l) { " · ${tnl.tx.t(a, "lvl")} $l" } else { "" }}${if g.ready { " · ${tnl.tx.t(a, "ready")}" } else { "" }}"
                     v.row("g$i", ui.Box { gap: 8.0, align: .Center }) { mut v =>
                         v.text("n", n, v.style(ui.Style { color: .Some(tnl.draw.c(tnl.draw.TEXT)), font: tnl.draw.font(13.0, ui.FACE_BOLD) }))
                         v.text("i", info, v.style(ui.Style { color: .Some(tnl.draw.c(if g.ready { tnl.draw.OK } else { tnl.draw.MUTED })), font: tnl.draw.font(12.5, ui.FACE_REGULAR) }))
@@ -69,31 +69,48 @@ pub fn tab(mut v: ui.View<tnl.app.Msg>, a: tnl.app.App) {
             }
         }
         v.col("name", ui.Box { gap: 5.0 }) { mut v =>
-            label(mut v, "l", "Player name")
-            tnl.draw.field(mut v, "f", "Your name in the game", d.player_name, W, false) { move s => tnl.app.Msg.SetName { s } }
+            label(mut v, "l", tnl.tx.t(a, "Player name"))
+            tnl.draw.field(mut v, "f", tnl.tx.t(a, "Your name in the game"), d.player_name, W, false) { move s => tnl.app.Msg.SetName { s } }
         }
         v.col("shots", ui.Box { gap: 5.0 }) { mut v =>
-            label(mut v, "l", "Screenshots folder")
-            tnl.draw.field(mut v, "f", "auto-detect", d.screenshots_path, W, true) { move s => tnl.app.Msg.SetShots { s } }
-            watching(mut v, "w", a.shots.primed, a.shots.dir)
+            label(mut v, "l", tnl.tx.t(a, "Screenshots folder"))
+            tnl.draw.field(mut v, "f", tnl.tx.t(a, "auto-detect"), d.screenshots_path, W, true) { move s => tnl.app.Msg.SetShots { s } }
+            watching(mut v, a, "w", a.shots.primed, a.shots.dir)
         }
         v.col("logs", ui.Box { gap: 5.0 }) { mut v =>
-            label(mut v, "l", "Logs folder")
-            tnl.draw.field(mut v, "f", "auto-detect", d.logs_path, W, true) { move s => tnl.app.Msg.SetLogs { s } }
-            watching(mut v, "w", a.watch.active, a.watch.base)
+            label(mut v, "l", tnl.tx.t(a, "Logs folder"))
+            tnl.draw.field(mut v, "f", tnl.tx.t(a, "auto-detect"), d.logs_path, W, true) { move s => tnl.app.Msg.SetLogs { s } }
+            watching(mut v, a, "w", a.watch.active, a.watch.base)
+        }
+        v.col("squad", ui.Box { gap: 6.0 }) { mut v =>
+            label(mut v, "l", tnl.tx.t(a, "Squad: friend's address"))
+            tnl.draw.field(mut v, "f", tnl.tx.t(a, "e.g. 192.168.0.10:7777"), d.squad_host, W, true) { move s => tnl.app.Msg.SetSquad { s } }
+            check(mut v, a, "share", tnl.tx.t(a, "Or let friends join me (opens a port on this PC)"), d.squad_share, tnl.app.Msg.SetShare)
+            let (text, good) = tnl.mates.status(a)
+            if text != "" {
+                v.row("st", ui.Box { gap: 5.0, align: .Start }) { mut v =>
+                    v.text("d", "●", v.style(ui.Style { color: .Some(tnl.draw.c(if good { tnl.draw.OK } else { tnl.draw.BAD })), font: tnl.draw.font(11.5, ui.FACE_REGULAR) }))
+                    small(mut v, "t", text)
+                }
+            }
+            if a.cfg.player_name == "" { small(mut v, "nn", tnl.tx.t(a, "Fill in your player name: friends see you by it.")) }
+            for i in 0..a.mates.len() {
+                let p = a.mates[i]
+                v.text("m$i", "${p.name} · ${tnl.app.map_name(a, p.map)} · ${tnl.draw.ago(a, p.ts)}", v.style(ui.Style { color: .Some(tnl.draw.hex(tnl.mates.COLOR, 1.0)), font: tnl.draw.font(12.5, ui.FACE_SEMIBOLD) }))
+            }
         }
         v.col("lang", ui.Box { gap: 5.0 }) { mut v =>
-            label(mut v, "l", "Item, quest and map names")
+            label(mut v, "l", tnl.tx.t(a, "Language"))
             let langs = [("en", "English"), ("pt", "Português"), ("es", "Español"), ("de", "Deutsch"), ("fr", "Français"), ("it", "Italiano"), ("pl", "Polski"), ("ru", "Русский")]
             for r in 0..2 {
                 v.row("r$r", ui.Box { gap: 4.0 }) { mut v =>
                     for i in 0..4 { let (code, name) = langs[r * 4 + i]; choice(mut v, code, name, d.language == code, tnl.app.Msg.SetLang { lang: code.clone() }) }
                 }
             }
-            small(mut v, "s", "Use the same language as your game.")
+            small(mut v, "s", tnl.tx.t(a, "Use the same language as your game."))
         }
-        check(mut v, a, "del", "Delete screenshots after reading them", d.delete_screenshots, tnl.app.Msg.SetDelete)
-        v.row("act", ui.Box { gap: 8.0 }) { mut v => tnl.draw.button(mut v, "save", "Save", true, tnl.app.Msg.SetSave) }
-        small(mut v, "fine", "Map data and images: tarkov.dev (MIT). Quest guides: Escape from Tarkov Wiki (CC BY-NC-SA). Not affiliated with Battlestate Games.")
+        check(mut v, a, "del", tnl.tx.t(a, "Delete screenshots after reading them"), d.delete_screenshots, tnl.app.Msg.SetDelete)
+        v.row("act", ui.Box { gap: 8.0 }) { mut v => tnl.draw.button(mut v, "save", tnl.tx.t(a, "Save"), true, tnl.app.Msg.SetSave) }
+        small(mut v, "fine", tnl.tx.t(a, "Map data and images: tarkov.dev (MIT). Quest guides: Escape from Tarkov Wiki (CC BY-NC-SA). Not affiliated with Battlestate Games."))
     }
 }

@@ -1,0 +1,102 @@
+namespace tnl.mates
+
+// The window's side of the squad: hands our values to the network threads and shows what they found.
+
+pub const COLOR: str = "#3fd0ec"
+
+pub fn exchange(mut a: tnl.app.App, link: view std.sync.Shared<std.sync.Mutex<tnl.squad.Hub>>) -> bool {
+    let came: Vec<tnl.squad.PinOp> = []
+    let before = a.mates.len()
+    let changed = std.sync.Shared.with_mutex(link) { mut h =>
+        let host = tnl.squad.clean_host(a.cfg.squad_host)
+        if h.host != host || h.name != a.cfg.player_name { h.host = host.clone(); h.online = false; h.mates = Map.new(); h.quests = Map.new(); h.host_pins = [] }
+        h.share = a.cfg.squad_share && host == ""
+        h.port = a.cfg.port
+        h.name = a.cfg.player_name.clone()
+        h.me = a.live.player.clone()
+        h.active = a.q_live.clone()
+        for op in std.mem.take(mut a.pin_out) { h.out.push(op.clone()) }
+        came = std.mem.take(mut h.came)
+        if host == "" { tnl.squad.forget_old(mut h, a.now) }
+        a.mates = []
+        for n in h.mates.keys() { if h.mates.lookup(n) is .Some(p) { a.mates.push(p) } }
+        a.mate_quests = h.quests.clone()
+        a.host_pins = h.host_pins.clone()
+        a.squad_online = h.online
+        a.squad_serving = h.serving
+        a.squad_failed = h.failed
+        true
+    }
+    a.mates.sort_by { x, y => x.name.cmp(y.name) }
+    for op in came {
+        match op {
+            tnl.squad.PinOp.Add { pin } => { a.live.pins.push(pin.clone()) }
+            tnl.squad.PinOp.Delete { id } => { let keep: Vec<tnl.state.Pin> = []; for p in a.live.pins { if p.id != id { keep.push(p.clone()) } }; a.live.pins = keep }
+        }
+        a.live.dirty = true
+    }
+    // our pins after theirs were taken in, for who joined
+    std.sync.Shared.with_mutex(link) { mut h => if h.came.is_empty() { h.pins = a.live.pins.clone() } }
+    changed && (a.mates.len() > 0 || before > 0)
+}
+
+// Arrows to draw again: the UI cannot rotate images.
+pub fn arrows(mut a: tnl.app.App) {
+    for p in a.mates {
+        if p.map != a.key { continue }
+        let .Some(yaw) = p.yaw else { continue }
+        let deg = std.f64.round(tnl.app.heading(a, p.x, p.z, yaw) ?? 0.0)
+        if a.mate_deg.lookup(p.name) == .Some(deg) { continue }
+        a.mate_deg.insert(p.name.clone(), deg)
+        a.uploads.push(tnl.app.Upload { slot: "mate:${p.name}", px: tnl.icons.raster(tnl.icons.arrow_at(COLOR, deg), 60), w: 60, h: 60 })
+    }
+}
+
+pub fn draw(mut v: ui.View<tnl.app.Msg>, a: tnl.app.App) {
+    for i in 0..a.mates.len() {
+        let p = a.mates[i]
+        if p.map != a.key { continue }
+        let (x, y) = tnl.app.spx(a, p.x, p.z)
+        if x < 15.0 || y < 15.0 || x > a.cam.vw - 15.0 || y > a.cam.vh - 15.0 { continue }
+        let age = if a.now > p.ts { a.now - p.ts } else { 0 }
+        let op: f32 = if age > tnl.app.OLD_MS { 0.3 } else if age > tnl.app.STALE_MS { 0.55 } else { 1.0 }
+        if p.yaw.is_some() { tnl.draw.place(mut v, "mate$i", tnl.draw.img(a, "mate:${p.name}"), x - 15.0, y - 15.0, 30.0, 30.0, op) }
+        else {
+            tnl.draw.at(mut v, "mate$i", (x - 7.0).to_f32(), (y - 7.0).to_f32()) { mut v =>
+                v.rect("d", ui.Box { w: .Fixed { pt: 14.0 }, h: .Fixed { pt: 14.0 }, style: v.style(ui.Style { radius: 7.0, border_w: 2.0, border: .Some(tnl.draw.c(tnl.draw.BG)), bg: .Some(tnl.draw.hex(COLOR, 1.0)), opacity: op, blocks_input: false }) })
+            }
+        }
+        tnl.draw.at(mut v, "maten$i", (x + 14.0).to_f32(), (y - 11.0).to_f32()) { mut v =>
+            let st = v.style(ui.Style { pad: ui.Insets.xy(6.0, 2.0), radius: 4.0, bg: .Some(ui.Color.from_rgb(0x0a0c09u32, 0.8)), opacity: op, blocks_input: false })
+            v.row("b", ui.Box { w: .Hug, h: .Hug, style: st }) { mut v => v.text("t", p.name, v.style(ui.Style { color: .Some(tnl.draw.hex(COLOR, 1.0)), font: tnl.draw.font(12.0, ui.FACE_SEMIBOLD), blocks_input: false })) }
+        }
+    }
+}
+
+pub fn pick(a: tnl.app.App, cx: f64, cy: f64) -> Option<tnl.app.Popup> {
+    for p in a.mates {
+        if p.map != a.key { continue }
+        let (x, y) = tnl.app.spx(a, p.x, p.z)
+        if std.f64.hypot(cx - x, cy - y) > 15.0 { continue }
+        let (wx, wy) = tnl.app.wpx(a, p.x, p.z)
+        let rows: Vec<tnl.app.Row> = [tnl.app.Row { k: "Pos", v: tnl.pins.coords(p.x, .Some(p.y), p.z) }, tnl.app.Row { k: "Seen", v: tnl.draw.ago(a, p.ts) }]
+        return .Some(tnl.app.Popup { title: p.name.clone(), icon: "mate", color: "", wx, wy, rows })
+    }
+    .None
+}
+
+// Mates who have a quest active too.
+pub fn also(a: tnl.app.App, quest: str) -> str {
+    let names: Vec<str> = []
+    for n in a.mate_quests.keys() { if a.mate_quests.lookup(n) is .Some(q) { if q.0.contains(quest) { names.push(n.clone()) } } }
+    std.text.join(names, ", ")
+}
+
+// One line on how the connection is, and whether it is good.
+pub fn status(a: tnl.app.App) -> (str, bool) {
+    if a.cfg.squad_host != "" {
+        if a.squad_online { (tnl.tx.t(a, "connected"), true) } else { (tnl.tx.t(a, "no answer from this address"), false) }
+    } else if a.cfg.squad_share {
+        if a.squad_failed { ("${tnl.tx.t(a, "this port is in use")}: ${a.cfg.port}", false) } else { ("${tnl.tx.t(a, "friends join with your IP and port")} ${a.cfg.port}", true) }
+    } else { ("", true) }
+}

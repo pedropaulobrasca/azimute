@@ -19,7 +19,12 @@ pub struct Objective {
     items: Vec<str> = []
     count: u64 = 1
     fir: bool = false
+    keys: Vec<Vec<str>> = [] // keys on the way: one of each group
+    bring: Vec<str> = [] // one of these items has to come along: markers, items to plant or to use
 }
+
+// Keys a quest needs on a map: any one of them.
+pub struct Need { map: str, any: Vec<str> }
 
 pub struct Task {
     id: str = ""
@@ -33,7 +38,7 @@ pub struct Task {
     lightkeeper: bool = false
     objectives: Vec<Objective> = []
     prereqs: Vec<str> = []
-    keys: Vec<str> = []
+    keys: Vec<Need> = []
 }
 
 pub struct Trader { id: str, name: str, normalized: str, image: str, levels: u64 }
@@ -91,7 +96,11 @@ pub fn parse(text: [u8], d: Map<str, str>, traders: Map<str, Trader>) -> Tasks {
         if t.get("trader") is .Some(tr) { task.trader = idof(tr) }
         if t.get("map") is .Some(m) { if !m.is_null() { task.map = idof(m) } }
         tnl.j.each(t, "taskRequirements") { r => if r.get("task") is .Some(x) { task.prereqs.push(idof(x)) } }
-        tnl.j.each(t, "neededKeys") { k => tnl.j.each(k, "keys") { key => task.keys.push(idof(key)) } }
+        tnl.j.each(t, "neededKeys") { k =>
+            let any: Vec<str> = []
+            tnl.j.each(k, "keys") { key => any.push(idof(key)) }
+            if any.len() > 0 { task.keys.push(Need { map: if k.get("map") is .Some(m) { idof(m) } else { "" }, any }) }
+        }
         tnl.j.each(t, "objectives") { o =>
             let ob = Objective {
                 id: tnl.j.s(o, "id")
@@ -120,9 +129,27 @@ pub fn parse(text: [u8], d: Map<str, str>, traders: Map<str, Trader>) -> Tasks {
             if o.get("questItem") is .Some(q) { if !q.is_null() { ob.quest_item = idof(q) } }
             if o.get("item") is .Some(q) { if !q.is_null() { ob.item = idof(q) } }
             tnl.j.each(o, "items") { i => ob.items.push(idof(i)) }
+            tnl.j.each(o, "requiredKeys") { g =>
+                let any: Vec<str> = []
+                if g.is_array() { tnl.j.each_elem(g) { key => any.push(idof(key)) } } else { any.push(idof(g)) }
+                if any.len() > 0 { ob.keys.push(any) }
+            }
+            match ob.kind {
+                "mark" => { let m = if o.get("markerItem") is .Some(x) { idof(x) } else { "" }; if m != "" { ob.bring.push(m) } }
+                "plantItem" => { ob.bring = ob.items.clone() }
+                "useItem" => tnl.j.each(o, "useAny") { i => ob.bring.push(idof(i)) },
+                _ => {}
+            }
             task.objectives.push(ob)
         }
         out.tasks.push(task)
     }
     out
+}
+
+test "keys and items to bring" {
+    let t = parse(std.bytes.of_str("{\"data\":{\"tasks\":{\"a\":{\"id\":\"a\",\"name\":\"A\",\"neededKeys\":[{\"map\":\"m\",\"keys\":[\"k1\",\"k2\"]}],\"objectives\":[{\"id\":\"o\",\"type\":\"mark\",\"markerItem\":\"ms\",\"requiredKeys\":[[\"k3\"]]},{\"id\":\"p\",\"type\":\"useItem\",\"useAny\":[\"f1\",\"f2\"]}]}}}}"), Map.new(), Map.new()).tasks[0]
+    assert t.keys.len() == 1 && t.keys[0].map == "m" && t.keys[0].any.len() == 2
+    assert t.objectives[0].bring == ["ms"] && t.objectives[0].keys[0] == ["k3"]
+    assert t.objectives[1].bring.len() == 2
 }

@@ -75,7 +75,7 @@ pub fn on_log(mut a: tnl.app.App, id: str, status: str) {
     if hit == "" { return }
     a.prefs_dirty = true
     refresh(mut a)
-    tnl.app.show_toast(mut a, "Quest $status: $hit")
+    tnl.app.show_toast(mut a, "Quest ${tnl.tx.t(a, status)}: $hit")
 }
 
 pub fn toggle(mut a: tnl.app.App, ti: u64) {

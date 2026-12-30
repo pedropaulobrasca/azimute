@@ -88,6 +88,7 @@ pub fn poll_shots(mut s: Shots, mut l: tnl.live.Live, cfg: tnl.config.Config, no
     let entries = std.sys.Fs.list(s.dir) catch { _ => return }
     let first = !s.primed
     s.primed = true
+    if first { catch_up(s, mut l, cfg, entries) }
     for e in entries {
         if s.seen.contains(e.name) || !tnl.shot.is_game_shot(e.name) { continue }
         s.seen.insert(e.name.clone())
@@ -96,6 +97,23 @@ pub fn poll_shots(mut s: Shots, mut l: tnl.live.Live, cfg: tnl.config.Config, no
         tnl.live.set_player(mut l, cfg.player_name, p.x, p.y, p.z, .Some(p.yaw), "", "screenshot", now)
         if cfg.delete_screenshots { s.pending_delete.push((std.path.join(s.dir, e.name), 0)) }
     }
+}
+
+// The app was opened in the middle of a raid: the positions taken in it so far.
+priv fn catch_up(s: Shots, mut l: tnl.live.Live, cfg: tnl.config.Config, entries: Vec<std.sys.DirEntry>) needs { std.sys.Fs } {
+    if l.raid.status != "started" || l.raid.started_at == 0 { return }
+    let known = l.raid.started_at
+    if l.player is .Some(p) { known = std.num.max(known, p.ts) }
+    let found: Vec<(u64, tnl.shot.Shot)> = []
+    for e in entries {
+        if !tnl.shot.is_game_shot(e.name) { continue }
+        let st = std.sys.Fs.stat(std.path.join(s.dir, e.name)) catch { _ => continue }
+        let ts = (st.modified.ns / 1000000).to_u64()
+        if ts <= known { continue }
+        if tnl.shot.parse(e.name) is .Some(p) { found.push((ts, p)) }
+    }
+    found.sort_by { x, y => x.0.cmp(y.0) }
+    for (ts, p) in found { tnl.live.set_player(mut l, cfg.player_name, p.x, p.y, p.z, .Some(p.yaw), "", "screenshot", ts) }
 }
 
 // ---------------------------------------------------------------- saved state

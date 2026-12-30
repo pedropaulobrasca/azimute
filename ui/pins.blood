@@ -36,8 +36,8 @@ pub fn add(mut a: tnl.app.App) {
         by: if a.cfg.player_name == "" { "You" } else { a.cfg.player_name.clone() }
         ts: a.now
     }
-    a.live.pins.push(pin)
-    a.live.dirty = true
+    // joined to a friend: the pin goes to their app, and comes back to everybody
+    if a.cfg.squad_host != "" { a.pin_out.push(tnl.squad.PinOp.Add { pin }) } else { a.live.pins.push(pin); a.live.dirty = true }
     a.new_pin = .None
     a.focus = "none"
 }
@@ -45,9 +45,17 @@ pub fn add(mut a: tnl.app.App) {
 pub fn remove(mut a: tnl.app.App, id: str) {
     let keep: Vec<tnl.state.Pin> = []
     for p in a.live.pins { if p.id != id { keep.push(p.clone()) } }
+    if keep.len() == a.live.pins.len() { a.pin_out.push(tnl.squad.PinOp.Delete { id: id.clone() }) }
     a.live.pins = keep
     a.live.dirty = true
     a.popup = .None
+}
+
+// Our pins and those of the friend we joined.
+pub fn all(a: tnl.app.App) -> Vec<tnl.state.Pin> {
+    let out = a.live.pins.clone()
+    for p in a.host_pins { out.push(p.clone()) }
+    out
 }
 
 pub fn shown_here(a: tnl.app.App, p: tnl.state.Pin) -> bool {
@@ -55,12 +63,12 @@ pub fn shown_here(a: tnl.app.App, p: tnl.state.Pin) -> bool {
 }
 
 pub fn pick(a: tnl.app.App, cx: f64, cy: f64) -> Option<tnl.app.Popup> {
-    for p in a.live.pins {
+    for p in all(a) {
         if p.map != a.key { continue }
         let (x, y) = tnl.app.spx(a, p.x, p.z)
         if std.f64.abs(cx - x) > 12.0 || cy < y - 25.0 || cy > y + 3.0 { continue }
         let (wx, wy) = tnl.app.wpx(a, p.x, p.z)
-        let rows: Vec<tnl.app.Row> = [tnl.app.Row { k: "Pos", v: coords(p.x, p.y, p.z) }, tnl.app.Row { k: "By", v: "${p.by} · ${tnl.draw.ago(a.now, p.ts)}" }]
+        let rows: Vec<tnl.app.Row> = [tnl.app.Row { k: "Pos", v: coords(p.x, p.y, p.z) }, tnl.app.Row { k: "By", v: "${p.by} · ${tnl.draw.ago(a, p.ts)}" }]
         return .Some(tnl.app.Popup { title: if p.label == "" { "Pin" } else { p.label.clone() }, icon: "", color: p.color.clone(), wx, wy, rows, pin: p.id.clone() })
     }
     .None
@@ -76,10 +84,10 @@ pub fn dialog(mut v: ui.View<tnl.app.Msg>, a: tnl.app.App, w: f32, h: f32, mut i
         let st = v.style(ui.Style { pad: ui.Insets.all(16.0), radius: 6.0, border_w: 1.0, border: .Some(tnl.draw.c(tnl.draw.LINE2)), bg: .Some(tnl.draw.c(tnl.draw.PANEL_SOLID)), shadow_blur: 28.0, shadow_dy: 8.0, shadow_alpha: 0.55 })
         v.col("pin", ui.Box { w: .Fixed { pt: 340.0 }, h: .Hug, gap: 12.0, style: st }) { mut v =>
             v.row("h", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-                v.text("t", "DROP PIN", v.style(ui.Style { color: .Some(tnl.draw.c(tnl.draw.KHAKI)), font: ui.Font { size_pt: 13.0, face: ui.FACE_BOLD, explicit_face: true, letter_spacing: 1.8 } }))
+                v.text("t", tnl.tx.t(a, "DROP PIN"), v.style(ui.Style { color: .Some(tnl.draw.c(tnl.draw.KHAKI)), font: ui.Font { size_pt: 13.0, face: ui.FACE_BOLD, explicit_face: true, letter_spacing: 1.8 } }))
                 v.text("c", coords(n.x, n.y, n.z), v.style(ui.Style { color: .Some(tnl.draw.c(tnl.draw.MUTED)), font: tnl.draw.mono(12.0) }))
             }
-            tnl.draw.field(mut v, "pinlabel", "Label (optional)", n.label, 308.0, false) { move s => tnl.app.Msg.PinLabel { s } }
+            tnl.draw.field(mut v, "pinlabel", tnl.tx.t(a, "Label (optional)"), n.label, 308.0, false) { move s => tnl.app.Msg.PinLabel { s } }
             ids.pin = v.last_id()
             v.row("sw", ui.Box { gap: 8.0 }) { mut v =>
                 for i in 0..6 {
@@ -90,8 +98,8 @@ pub fn dialog(mut v: ui.View<tnl.app.Msg>, a: tnl.app.App, w: f32, h: f32, mut i
                 }
             }
             v.row("act", ui.Box { gap: 8.0 }) { mut v =>
-                tnl.draw.button(mut v, "cancel", "Cancel", false, tnl.app.Msg.Escape)
-                tnl.draw.button(mut v, "add", "Add pin", true, tnl.app.Msg.PinAdd)
+                tnl.draw.button(mut v, "cancel", tnl.tx.t(a, "Cancel"), false, tnl.app.Msg.Escape)
+                tnl.draw.button(mut v, "add", tnl.tx.t(a, "Add pin"), true, tnl.app.Msg.PinAdd)
             }
         }
     }

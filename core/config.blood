@@ -14,6 +14,7 @@ pub struct Config {
     delete_screenshots: bool = false
     language: str = "en"
     squad_host: str = ""
+    squad_share: bool = false // friends may join this app
 }
 
 pub fn parse(text: str) -> Config {

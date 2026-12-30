@@ -28,10 +28,10 @@ priv fn note(mut v: ui.View<tnl.app.Msg>, key: str, text: str) {
 }
 
 // The small "can a Scav raid help" tag.
-priv fn side_tag(mut v: ui.View<tnl.app.Msg>, side: str) {
+priv fn side_tag(mut v: ui.View<tnl.app.Msg>, a: tnl.app.App, side: str) {
     let (text, ink, fill) = match side {
-        "scav" => ("Scav ok", tnl.draw.BG, true),
-        "mixed" => ("Scav: items", SCAV, false),
+        "scav" => (tnl.tx.t(a, "Scav ok"), tnl.draw.BG, true),
+        "mixed" => (tnl.tx.t(a, "Scav: items"), SCAV, false),
         _ => ("PMC", tnl.draw.MUTED, false),
     }
     let st = v.style(ui.Style { radius: 3.0, border_w: 1.0, border: .Some(tnl.draw.c(if fill { SCAV } else { ink })), bg: if fill { .Some(tnl.draw.c(SCAV)) } else { .None }, pad: ui.Insets.xy(5.0, 0.0) })
@@ -52,7 +52,7 @@ priv fn objective(mut v: ui.View<tnl.app.Msg>, a: tnl.app.App, ti: u64, oi: u64,
             v.col("tx", ui.Box { w: .Fill }) { mut v =>
                 let text = if o.description != "" { o.description.clone() } else { o.kind.clone() }
                 v.text_box("t", text, .Fill, .Hug, v.style(ui.Style { color: .Some(tnl.draw.c(if done { tnl.draw.MUTED } else { tnl.draw.TEXT2 })), font: tnl.draw.font(13.0, ui.FACE_REGULAR), opacity: if done { 0.6 } else { 1.0 } }))
-                let extra = "${if o.optional { "optional" } else { "" }}${if o.optional && tnl.quests.scav_ok(o.kind) { " · " } else { "" }}${if tnl.quests.scav_ok(o.kind) { "Scav ok" } else { "" }}"
+                let extra = "${if o.optional { tnl.tx.t(a, "optional") } else { "" }}${if o.optional && tnl.quests.scav_ok(o.kind) { " · " } else { "" }}${if tnl.quests.scav_ok(o.kind) { tnl.tx.t(a, "Scav ok") } else { "" }}"
                 if extra != "" { v.text("e", extra, v.style(ui.Style { color: .Some(tnl.draw.c(if tnl.quests.scav_ok(o.kind) { SCAV } else { tnl.draw.MUTED })), font: tnl.draw.font(11.0, ui.FACE_REGULAR) })) }
             }
         }
@@ -75,7 +75,7 @@ priv fn picture(mut v: ui.View<tnl.app.Msg>, a: tnl.app.App, i: u64, b: tnl.wiki
         } else {
             let failed = a.pics.contains(b.src)
             v.row("wait", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: if failed { 28.0 } else { w * 0.56 } }, align: .Center, justify: .Center, style: v.style(ui.Style { radius: 4.0, bg: .Some(tnl.draw.c(tnl.draw.RAISE)) }) }) { mut v =>
-                v.text("t", if failed { "picture not available" } else { "loading picture…" }, v.style(ui.Style { color: .Some(tnl.draw.c(tnl.draw.MUTED)), font: tnl.draw.font(11.5, ui.FACE_REGULAR) }))
+                v.text("t", if failed { tnl.tx.t(a, "picture not available") } else { tnl.tx.t(a, "loading picture…") }, v.style(ui.Style { color: .Some(tnl.draw.c(tnl.draw.MUTED)), font: tnl.draw.font(11.5, ui.FACE_REGULAR) }))
             }
         }
         if b.cap != "" { v.text_box("c", b.cap, .Fill, .Hug, v.style(ui.Style { color: .Some(tnl.draw.c(tnl.draw.MUTED)), font: tnl.draw.font(11.5, ui.FACE_REGULAR) })) }
@@ -87,16 +87,16 @@ priv fn guide(mut v: ui.View<tnl.app.Msg>, a: tnl.app.App, t: tnl.tasks.Task) {
         v.col("g", ui.Box { w: .Fill, gap: 6.0 }) { mut v =>
             let known = a.guides.get_view_str(t.id)
             if known is .Some(g) {
-                if g.error != "" { note(mut v, "err", "Could not load the guide (${g.error}).") }
-                else if g.blocks.is_empty() { note(mut v, "none", "The wiki page has no guide for this quest.") }
+                if g.error != "" { note(mut v, "err", "${tnl.tx.t(a, "Could not load the guide")} (${g.error}).") }
+                else if g.blocks.is_empty() { note(mut v, "none", tnl.tx.t(a, "The wiki page has no guide for this quest.")) }
                 for i in 0..g.blocks.len() {
                     let b = g.blocks[i]
                     if b.src != "" { picture(mut v, a, i, b, WIDE - 18.0) }
                     else { v.col_ix(i, ui.Box {}) { mut v => v.text_box("p", b.text, .Fill, .Hug, v.style(ui.Style { color: .Some(tnl.draw.c(tnl.draw.TEXT2)), font: tnl.draw.font(13.0, ui.FACE_REGULAR) })) } }
                 }
-                v.text("src", "Guide and pictures: Escape from Tarkov Wiki (CC BY-SA)", v.style(ui.Style { color: .Some(tnl.draw.c(tnl.draw.MUTED)), hover_color: .Some(tnl.draw.c(tnl.draw.KHAKI)), font: tnl.draw.font(11.0, ui.FACE_REGULAR) }))
+                v.text("src", tnl.tx.t(a, "Guide and pictures: Escape from Tarkov Wiki (CC BY-SA)"), v.style(ui.Style { color: .Some(tnl.draw.c(tnl.draw.MUTED)), hover_color: .Some(tnl.draw.c(tnl.draw.KHAKI)), font: tnl.draw.font(11.0, ui.FACE_REGULAR) }))
                 v.on_click(tnl.app.Msg.Open { url: t.wiki.clone() })
-            } else { note(mut v, "load", "Loading the guide from the wiki…") }
+            } else { note(mut v, "load", tnl.tx.t(a, "Loading the guide from the wiki…")) }
         }
     }
 }
@@ -114,18 +114,20 @@ priv fn task(mut v: ui.View<tnl.app.Msg>, a: tnl.app.App, ti: u64) {
             v.col("nm", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
                 v.text_box("n", t.name, .Fill, .Hug, v.style(ui.Style { color: .Some(tnl.draw.c(if complete { tnl.draw.MUTED } else { tnl.draw.TEXT })), font: tnl.draw.font(14.0, ui.FACE_SEMIBOLD) }))
                 v.row("sub", ui.Box { w: .Fill, gap: 6.0, align: .Center }) { mut v =>
-                    side_tag(mut v, tnl.quests.side(t))
+                    side_tag(mut v, a, tnl.quests.side(t))
                     let bits = trader(a, t)
-                    if t.min_level > 0 { bits = "$bits · lvl ${t.min_level}" }
-                    if on { bits = "$bits · $done/$all done" }
+                    if t.min_level > 0 { bits = "$bits · ${tnl.tx.t(a, "lvl")} ${t.min_level}" }
+                    if on { bits = "$bits · $done/$all ${tnl.tx.t(a, "done")}" }
                     v.text("s", bits, v.style(ui.Style { color: .Some(tnl.draw.c(tnl.draw.MUTED)), font: tnl.draw.font(12.0, ui.FACE_REGULAR) }))
                 }
+                let mates = tnl.mates.also(a, t.id)
+                if mates != "" { v.text("sq", "${tnl.tx.t(a, "Also")}: $mates", v.style(ui.Style { color: .Some(tnl.draw.hex(tnl.mates.COLOR, 1.0)), font: tnl.draw.font(12.0, ui.FACE_SEMIBOLD) })) }
             }
             if t.wiki != "" {
                 let open = a.q_open.contains(t.id)
                 let ink = tnl.draw.c(if open { tnl.draw.KHAKI } else { tnl.draw.MUTED })
                 let st = v.style(ui.Style { radius: 3.0, border_w: 1.0, border: .Some(tnl.draw.c(if open { tnl.draw.KHAKI_DIM } else { tnl.draw.LINE2 })), hover_bg: .Some(tnl.draw.c(tnl.draw.RAISE2)), pad: ui.Insets.xy(6.0, 2.0) })
-                v.row("gd", ui.Box { w: .Hug, h: .Hug, style: st }) { mut v => v.text("t", "GUIDE", v.style(ui.Style { color: .Some(ink), font: ui.Font { size_pt: 10.5, face: ui.FACE_REGULAR, explicit_face: true, letter_spacing: 0.9 } })) }
+                v.row("gd", ui.Box { w: .Hug, h: .Hug, style: st }) { mut v => v.text("t", tnl.tx.t(a, "GUIDE"), v.style(ui.Style { color: .Some(ink), font: ui.Font { size_pt: 10.5, face: ui.FACE_REGULAR, explicit_face: true, letter_spacing: 0.9 } })) }
                 v.on_click(tnl.app.Msg.QuestGuide { t: ti })
             }
         }
@@ -139,15 +141,15 @@ priv fn task(mut v: ui.View<tnl.app.Msg>, a: tnl.app.App, ti: u64) {
 }
 
 pub fn tab(mut v: ui.View<tnl.app.Msg>, a: tnl.app.App) {
-    if a.game.tasks.tasks.is_empty() { note(mut v, "nodata", "Quest data is not available (no connection?)."); return }
+    if a.game.tasks.tasks.is_empty() { note(mut v, "nodata", tnl.tx.t(a, "Quest data is not available (no connection?).")); return }
     // filter
     let box = v.style(ui.Style { radius: 6.0, border_w: 1.0, border: .Some(tnl.draw.c(tnl.draw.LINE2)), bg: .Some(tnl.draw.c(tnl.draw.RAISE)), clip_children: true })
     v.zstack_box(ui.Box { w: .Fixed { pt: WIDE }, h: .Fixed { pt: 36.0 }, style: box }) { mut v =>
         // an empty field shows its label
         let st = v.style(ui.Style { color: .Some(tnl.draw.c(if a.q_filter == "" { tnl.draw.MUTED } else { tnl.draw.TEXT })), pad: ui.Insets.xy(12.0, 0.0), font: tnl.draw.font(14.0, ui.FACE_REGULAR), caret_ink: .Some(tnl.draw.c(tnl.draw.KHAKI)) })
-        v.field("qf", "Filter quests on this map…", a.q_filter, ui.FieldSpec { h: .Fixed { pt: 34.0 }, font: .Some(tnl.draw.font(14.0, ui.FACE_REGULAR)), style: st }) { move s => tnl.app.Msg.QuestFilter { s } }
+        v.field("qf", tnl.tx.t(a, "Filter quests on this map…"), a.q_filter, ui.FieldSpec { h: .Fixed { pt: 34.0 }, font: .Some(tnl.draw.font(14.0, ui.FACE_REGULAR)), style: st }) { move s => tnl.app.Msg.QuestFilter { s } }
     }
-    if a.q_tasks.is_empty() { note(mut v, "nomap", "No quests with objectives on this map."); return }
+    if a.q_tasks.is_empty() { note(mut v, "nomap", tnl.tx.t(a, "No quests with objectives on this map.")); return }
     let f = a.q_filter.trim().lower()
     let active: Vec<u64> = []
     let rest: Vec<u64> = []
@@ -157,10 +159,10 @@ pub fn tab(mut v: ui.View<tnl.app.Msg>, a: tnl.app.App) {
         else if f == "" || t.name.lower().contains(f) || trader(a, t).lower().contains(f) { rest.push(ti) }
     }
     v.col("list", ui.Box { gap: 6.0 }) { mut v =>
-        sec(mut v, "s1", "ACTIVE", active.len())
-        if active.is_empty() { note(mut v, "noact", "Click ☆ on a quest to follow it. No limit.") }
+        sec(mut v, "s1", tnl.tx.t(a, "ACTIVE"), active.len())
+        if active.is_empty() { note(mut v, "noact", tnl.tx.t(a, "Click ☆ on a quest to follow it. No limit.")) }
         for ti in active { task(mut v, a, ti) }
-        sec(mut v, "s2", "ON THIS MAP", rest.len())
+        sec(mut v, "s2", tnl.tx.t(a, "ON THIS MAP"), rest.len())
         for ti in rest { task(mut v, a, ti) }
     }
 }
@@ -171,11 +173,11 @@ pub fn popup_extra(mut v: ui.View<tnl.app.Msg>, a: tnl.app.App, m: tnl.qmap.Mark
     let st = v.style(ui.Style { radius: 4.0, border_w: 1.0, border: .Some(tnl.draw.c(tnl.draw.LINE2)), bg: .Some(tnl.draw.c(tnl.draw.RAISE2)), hover_bg: .Some(tnl.draw.c(tnl.draw.OLIVE2)), pad: ui.Insets.xy(10.0, 7.0) })
     v.row("done", ui.Box { w: .Fill, gap: 6.0, align: .Center, justify: .Center, style: st }) { mut v =>
         v.image("i", ui.Size { w: 15.0, h: 15.0 }, tnl.draw.img(a, "w-check"))
-        v.text("t", "Mark objective done", v.style(ui.Style { color: .Some(tnl.draw.c(tnl.draw.TEXT)), font: tnl.draw.font(13.0, ui.FACE_MEDIUM) }))
+        v.text("t", tnl.tx.t(a, "Mark objective done"), v.style(ui.Style { color: .Some(tnl.draw.c(tnl.draw.TEXT)), font: tnl.draw.font(13.0, ui.FACE_MEDIUM) }))
     }
     v.on_click(tnl.app.Msg.ObjectiveDone { t: m.task, o: m.obj })
     if t.wiki == "" { return }
-    let .Some(g) = a.guides.get_view_str(t.id) else { note(mut v, "wait", "Loading pictures from the wiki…"); return }
+    let .Some(g) = a.guides.get_view_str(t.id) else { note(mut v, "wait", tnl.tx.t(a, "Loading pictures from the wiki…")); return }
     let n: u64 = 0
     v.scroll("pics", ui.Box { w: .Fill, h: .Hug, max_h: 250.0 }) { mut v =>
         for i in 0..g.blocks.len() {
@@ -185,5 +187,5 @@ pub fn popup_extra(mut v: ui.View<tnl.app.Msg>, a: tnl.app.App, m: tnl.qmap.Mark
         }
     }
     let all = tnl.qmap.pictures(g).len()
-    if all > 6 { note(mut v, "more", "+${all - 6} more in the quest guide") }
+    if all > 6 { note(mut v, "more", "+${all - 6} ${tnl.tx.t(a, "more in the quest guide")}") }
 }

@@ -1,0 +1,14 @@
+namespace tnl.tx
+
+// The interface in the chosen language: data/i18n/ui.<lang>.json maps the English text to the translation.
+// A text without a translation stays English.
+
+pub fn load(lang: str) -> Map<str, str> needs { std.sys.Fs } {
+    let out: Map<str, str> = Map.new()
+    if lang == "en" { return out }
+    let raw = std.sys.Fs.read("data/i18n/ui.$lang.json") catch { _ => return out }
+    tnl.j.dict_bytes(raw.view_of(), false, mut out)
+    out
+}
+
+pub fn t(a: tnl.app.App, s: str) -> str { a.tr.lookup(s) ?? s.clone() }
