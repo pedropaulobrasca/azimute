@@ -171,14 +171,29 @@ pub fn render(data: [u8], w: u64, h: u64, x0: f64, y0: f64, x1: f64, y1: f64) ->
     if w == 0 || h == 0 { return out }
     let bw = std.num.max(1.0, x1 - x0)
     let bh = std.num.max(1.0, y1 - y0)
-    let vp = svg.probe_svg_viewport(data, std.f64.round(bw).to_u64(), std.f64.round(bh).to_u64()) catch { _ => return out }
-    let tf = svg.tf_mul(svg.tf_translate(x0, y0), vp.root_tf)
+    // The library refuses sizes over 256 MB, which the whole map passes when zoomed in: measure it small, then scale.
+    let up = std.num.max(1.0, std.num.max(bw, bh) / 2048.0)
+    let pw = std.num.max(1.0, std.f64.round(bw / up))
+    let ph = std.num.max(1.0, std.f64.round(bh / up))
+    let vp = svg.probe_svg_viewport(data, pw.to_u64(), ph.to_u64()) catch { _ => return Vec.filled(w * h * 4, 0u8) }
+    let tf = svg.tf_mul(svg.tf_translate(x0, y0), svg.tf_mul(svg.tf_scale(bw / pw, bh / ph), vp.root_tf))
     let v2 = svg.Viewport { width: w, height: h, root_tf: tf, ref_w: vp.ref_w, ref_h: vp.ref_h }
-    let canvas = svg.canvas_try_new(w, h) catch { _ => return out }
+    let canvas = svg.canvas_try_new(w, h) catch { _ => return Vec.filled(w * h * 4, 0u8) }
     let ctx = svg.svg_context_new()
     svg.render_svg_into(data, v2, svg.pack_premul_rgba(svg.rgba(13u8, 15u8, 12u8, 255u8)), true, mut canvas, mut ctx)
     svg.canvas_to_rgba8(canvas, mut out)
     out
+}
+
+test "a map far larger than the screen still draws" {
+    // left half red, right half blue; the screen looks at the middle
+    let src = "<svg viewBox=\"0 0 100 50\"><rect width=\"50\" height=\"50\" fill=\"#ff0000\"/><rect x=\"50\" width=\"50\" height=\"50\" fill=\"#0000ff\"/></svg>"
+    for size in [200.0f64, 40000.0, 400000.0] {
+        let px = render(std.bytes.of_str(src).view_of(), 20, 10, 10.0 - size / 2.0, 5.0 - size / 4.0, 10.0 + size / 2.0, 5.0 + size / 4.0)
+        assert px.len() == 800
+        assert px[5 * 80 + 5 * 4] == 255u8 && px[5 * 80 + 5 * 4 + 2] == 0u8
+        assert px[5 * 80 + 15 * 4] == 0u8 && px[5 * 80 + 15 * 4 + 2] == 255u8
+    }
 }
 
 test "inline classes and floor groups" {
