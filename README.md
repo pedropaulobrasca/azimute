@@ -17,7 +17,7 @@ memory, does not inject anything, and sends no input to the game.
 
 ## Build
 
-Needs Blood 0.0.26 on Windows. In this folder:
+Needs Blood 0.0.26 on Windows and the Visual Studio C++ build tools. In a Visual Studio x64 command prompt, in this folder:
 
 ```
 blood build tnl.main --release -o azimute.exe
